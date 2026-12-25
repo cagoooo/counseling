@@ -1342,3 +1342,18 @@ for (const vp of [{ name: '電腦', width: 1280, height: 800 }, { name: '手機'
     } finally { srv.close(); }
   });
 }
+
+test('更新通知（App 內建瀏覽器沒有 Service Worker）：一樣會跳通知並換成新版', async ({ page }) => {
+  const srv = await versionServer();
+  try {
+    await page.addInitScript(() => { delete Navigator.prototype.serviceWorker; });
+    await ready(page);
+    await page.goto(srv.url);
+    expect(await page.evaluate(() => 'serviceWorker' in navigator)).toBe(false);
+    srv.state.version = '2099.01.01-1';
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expect(page.locator('#sw-update-bar')).toContainText('有新版本');
+    await page.click('#sw-go');
+    await expect(page.locator('#appVersion')).toHaveText('v2099.01.01-1', { timeout: 10000 });
+  } finally { srv.close(); }
+});

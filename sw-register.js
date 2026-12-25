@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '2026.12.25-4';
+  var APP_VERSION = '2026.12.25-5';
   var BAR_ID = 'sw-update-bar';
   var params = new URLSearchParams(location.search);
 
@@ -84,7 +84,8 @@
     document.addEventListener('DOMContentLoaded', showBar);
   }
 
-  if (!('serviceWorker' in navigator)) return;
+  // 有些 App 的內建瀏覽器沒有 Service Worker：改成只比對版本檔，一樣會跳通知
+  if (!('serviceWorker' in navigator)) { startVersionCheck(); return; }
 
   // 本機開發預設不註冊（避免快取干擾修改），網址加 ?sw=1 才啟用測試
   var isLocal = /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname);
@@ -159,10 +160,13 @@
       })
       .catch(function () {});
   }
-  ['focus', 'online', 'pageshow'].forEach(function (ev) { window.addEventListener(ev, checkVersion); });
-  document.addEventListener('visibilitychange', function () {
-    if (document.visibilityState === 'visible') checkVersion();
-  });
-  setTimeout(checkVersion, 8000);
-  setInterval(checkVersion, 180000);
+  function startVersionCheck() {
+    ['focus', 'online', 'pageshow'].forEach(function (ev) { window.addEventListener(ev, checkVersion); });
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'visible') checkVersion();
+    });
+    setTimeout(checkVersion, 8000);
+    setInterval(checkVersion, 180000);
+  }
+  startVersionCheck();
 })();
