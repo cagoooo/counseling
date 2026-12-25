@@ -1,6 +1,6 @@
 // 輔導紀錄小幫手 Service Worker
 // BUILD_VERSION 每次部署都要變（執行 scripts/bump-version.ps1），瀏覽器才會偵測到新版
-const BUILD_VERSION = '2026.12.25-6';
+const BUILD_VERSION = '2026.12.25-7';
 const CACHE_PREFIX = 'crh-';
 const CACHE = `${CACHE_PREFIX}${BUILD_VERSION}`;
 const PRECACHE = [
@@ -16,6 +16,8 @@ const PRECACHE = [
   './manifest.webmanifest',
   './assets/icon-192.png',
   './assets/icon-512.png',
+  './assets/icon-192-maskable.png',
+  './assets/icon-512-maskable.png',
 ];
 
 self.addEventListener('install', (event) => {

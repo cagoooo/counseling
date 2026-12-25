@@ -3,7 +3,7 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '2026.12.25-6';
+  var APP_VERSION = '2026.12.25-7';
   var BAR_ID = 'sw-update-bar';
   var params = new URLSearchParams(location.search);
   var scriptEl = document.querySelector('script[src*="app.js"]') || document.querySelector('script[src*="sw-register.js"]');

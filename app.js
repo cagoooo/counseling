@@ -1,7 +1,7 @@
 'use strict';
 
 (() => {
-  const APP_VERSION = '2026.12.25-6';
+  const APP_VERSION = '2026.12.25-7';
 
   // ---------- 舊版網頁快取配到新版程式：自動自癒，不當機、不送假錯誤 ----------
   // GitHub Pages 會忽略 ?v=... 直接給最新 app.js；若手機仍開著舊版 index.html，
@@ -543,6 +543,7 @@
     aliases.forEach(({ real, code }) => { t = t.split(real).join(code); });
     t = t.replace(/(?:\+?886[-\s]?|0)9\d{2}[-\s]?\d{3}[-\s]?\d{3}/g, '[電話已遮蔽]');
     t = t.replace(/\(?0\d{1,2}\)?[-\s]?\d{3,4}[-\s]?\d{4}/g, '[電話已遮蔽]');
+    t = t.replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, '[信箱已遮蔽]');
     t = t.replace(/[A-Z][12]\d{8}/gi, '[身分證字號已遮蔽]');
     return t;
   }
@@ -1428,7 +1429,7 @@
     while (isOffline()) {
       if (batchStop) return false;
       onTick();
-      await sleep(1000);
+      try { await sleepOrCancel(1000, batchCtl?.signal); } catch { return false; }
     }
     return !batchStop;
   }
@@ -1437,12 +1438,14 @@
   let batch = loadBatch();
   let batchBusy = false;
   let batchStop = false;
+  let batchCtl = null;
+  let stopSpeech = () => {};
   // 倒數等待；按「停止」會提早結束並回傳 false
   async function countdown(sec, onTick) {
     for (let s = sec; s > 0; s -= 1) {
       if (batchStop) return false;
       onTick(s);
-      await sleep(1000);
+      try { await sleepOrCancel(1000, batchCtl?.signal); } catch { return false; }
     }
     return !batchStop;
   }
@@ -1486,6 +1489,7 @@
   }
 
   function renderSeatEditor() {
+    stopSpeech('#bNote');
     const k = batch.active;
     const s = k && batch.seats[k];
     $('#seatEditorEmpty').hidden = !!s;
@@ -1599,6 +1603,8 @@
 
     batchBusy = true;
     batchStop = false;
+    batchCtl = new AbortController();
+    const { signal } = batchCtl;
     $('#btnBatchStop').hidden = false;
     $('#btnBatchGenerate').disabled = true;
     $('#btnBatchGenerate').classList.add('loading');
@@ -1606,10 +1612,10 @@
     let done = 0;
     let failed = 0;
     try {
-      await ensureModel();
+      await ensureModel(signal);
       let stopped = false;
       for (const k of todo) {
-        if (batchStop) { stopped = true; break; }
+        if (batchStop || signal.aborted) { stopped = true; break; }
         setBatchProgress(done, todo.length, `正在產生 ${k} 號（${done + 1} / ${todo.length}）…`);
         const aliases = seatAliases(k);
         const c = { ...seatCase(k), lenMargin: batch.common.nameMode !== 'code' ? nameMargin(aliases) : 0 };
@@ -1621,17 +1627,19 @@
           for (let wait = 0; ; wait += 1) {
             try {
               r = await callGemini(system, user, {
+                signal,
                 onRetry: (n) => setBatchProgress(done, todo.length, `${k} 號：伺服器忙碌，第 ${n} 次重試…`),
                 onSwitch: () => setBatchProgress(done, todo.length, `${k} 號：目前的模型暫時不能用，已自動改用另一個…`),
               });
               break;
             } catch (e) {
+              if (isCancel(e)) { stopped = true; break; }
               // 網路中斷：等連線恢復後自動接著做同一位
               if (e && e.name === 'TypeError' && netWait < 5) {
                 netWait += 1;
                 const ok = await waitOnline(() => setBatchProgress(done, todo.length, `📡 網路中斷了，連線恢復後會自動繼續 ${seatLabel(k)}（可按「停止」）`));
                 if (!ok) { stopped = true; break; }
-                await sleep(1500);
+                try { await sleepOrCancel(1500, signal); } catch { stopped = true; break; }
                 continue;
               }
               // 每分鐘額度用完：倒數後自動繼續同一位（最多等 3 次）；每日額度用完就停
@@ -1649,10 +1657,11 @@
           for (const f of ['keyPoints', 'contact']) {
             if (countText(batch.results[k][f], f).over) {
               setBatchProgress(done, todo.length, `${seatLabel(k)}：超過學校字數上限，自動精簡中…`);
-              await shortenSeatField(k, f);
+              await shortenSeatField(k, f, signal);
             }
           }
         } catch (e) {
+          if (isCancel(e)) { stopped = true; break; }
           failed += 1;
           trackFail('batchFail', e);
           // 已經寫好、只是精簡失敗的，要保留寫好的內容
@@ -1668,7 +1677,7 @@
         renderBatchResults();
         renderSeatGrid();
         saveBatchSoon();
-        await sleep(400);
+        try { await sleepOrCancel(400, signal); } catch { stopped = true; break; }
       }
       if (stopped) {
         setBatchProgress(done, todo.length, `已停止：完成 ${done - failed} 位，剩下的再按「開始批次產生」會接著做`);
@@ -1677,11 +1686,16 @@
         if (!failed) toast('批次產生完成 ✓');
       }
     } catch (e) {
-      setBatchProgress(done, todo.length, '產生失敗');
-      toast(friendlyError(e), 'error', 6000);
+      if (isCancel(e)) {
+        setBatchProgress(done, todo.length, `已停止：完成 ${done - failed} 位，剩下的再按「開始批次產生」會接著做`);
+      } else {
+        setBatchProgress(done, todo.length, '產生失敗');
+        toast(friendlyError(e), 'error', 6000);
+      }
     } finally {
       batchBusy = false;
       batchStop = false;
+      batchCtl = null;
       $('#btnBatchStop').hidden = true;
       $('#btnBatchGenerate').disabled = false;
       $('#btnBatchGenerate').classList.remove('loading');
@@ -1689,7 +1703,7 @@
     }
   }
 
-  async function shortenSeatField(k, field) {
+  async function shortenSeatField(k, field, signal) {
     const r = batch.results[k];
     if (!batch.seats[k]) batch.seats[k] = { details: [], actions: [], note: '' };
     const c = seatCase(k);
@@ -1699,7 +1713,7 @@
     const margin = show ? nameMargin(aliases) : 0;
     let lastCount = 0;
     for (let i = 0; i < 3; i += 1) {
-      const out = await callGemini(system, shortenUser(field, deidentify(r.keyPoints, aliases), deidentify(r.contact, aliases), { margin, lastCount }));
+      const out = await callGemini(system, shortenUser(field, deidentify(r.keyPoints, aliases), deidentify(r.contact, aliases), { margin, lastCount }), { signal });
       const raw = field === 'keyPoints' ? out.key_points : out.contact;
       r[field] = postProcess(raw, aliases, show);
       if (!countText(r[field], field).over) break;
@@ -2060,12 +2074,64 @@
     window.print();
   }
 
+  let lastDeleted = null; // { rec, idx }：誤刪時提供 6 秒復原
+  let undoTimer = 0;
+  function clearHistoryUndo() {
+    clearTimeout(undoTimer);
+    undoTimer = 0;
+    lastDeleted = null;
+    const bar = $('#historyUndoBar');
+    if (bar) bar.hidden = true;
+  }
+  function showHistoryUndo(rec, idx) {
+    clearTimeout(undoTimer);
+    lastDeleted = { rec, idx };
+    $('#historyUndoText').textContent = `🗑️ 已刪除「${studentOf(rec)}（${recDate(rec) || '未填日期'}）」的紀錄`;
+    $('#historyUndoBar').hidden = false;
+    undoTimer = setTimeout(clearHistoryUndo, 6000);
+  }
+  function restoreDeletedRecord() {
+    if (!lastDeleted) return;
+    const { rec, idx } = lastDeleted;
+    clearHistoryUndo();
+    const list = loadHistory();
+    if (!list.some((r) => r.id === rec.id)) {
+      list.splice(Math.min(idx, list.length), 0, rec);
+      if (!saveHistory(list)) return;
+    }
+    renderHistory();
+    renderHistoryCount();
+    renderBackupHint();
+    refreshFollowup();
+    toast('已復原該筆紀錄 ✓');
+  }
+
+  function copyTimeline() {
+    const list = filteredHistory();
+    if (!list.length) { toast('沒有可以複製的紀錄', 'error'); return; }
+    const stu = $('#historyStudent').value;
+    const start = recDate(list[stu ? 0 : list.length - 1]);
+    const end = recDate(list[stu ? list.length - 1 : 0]);
+    const header = [
+      stu ? `【個案輔導歷程｜${stu}】` : '【輔導紀錄彙整】',
+      `期間：${rocShort(start)} ～ ${rocShort(end)}｜共 ${list.length} 筆`,
+    ];
+    const body = list.map((r, i) => {
+      const f = r.form || {};
+      const meta = [rocDate(recDate(r)), stu ? '' : studentOf(r), f.method || '', (f.categories || []).join('、')].filter(Boolean).join('｜');
+      return `${stu ? `第 ${i + 1} 次｜` : `${i + 1}. `}${meta}\n${fmt.kpLabel}：${r.keyPoints}\n${fmt.ctLabel}：${r.contact}`;
+    });
+    copyText([...header, '', ...body.join('\n\n').split('\n')].join('\n'))
+      .then((ok) => toast(ok ? `已複製 ${list.length} 筆歷程文字 ✓` : '複製失敗', ok ? '' : 'error'));
+  }
+
   function onHistoryClick(e) {
     const btn = e.target.closest('button[data-act]');
     if (!btn) return;
     const id = btn.closest('.history-item').dataset.id;
     const list = loadHistory();
-    const rec = list.find((r) => r.id === id);
+    const idx = list.findIndex((r) => r.id === id);
+    const rec = idx >= 0 ? list[idx] : null;
     if (!rec) return;
     if (btn.dataset.act === 'student') {
       $('#historyStudent').value = studentOf(rec);
@@ -2087,17 +2153,21 @@
     } else if (btn.dataset.act === 'copy') {
       copyText(`${fmt.kpLabel}：${rec.keyPoints}\n\n${fmt.ctLabel}：${rec.contact}`).then((ok) => toast(ok ? '已複製' : '複製失敗', ok ? '' : 'error'));
     } else if (btn.dataset.act === 'delete') {
-      if (!confirm('確定刪除這筆紀錄？')) return;
       if (!saveHistory(list.filter((r) => r.id !== id))) return;
       renderHistory();
       renderHistoryCount();
+      renderBackupHint();
+      refreshFollowup();
+      showHistoryUndo(rec, idx);
     }
   }
 
   function exportCsv() {
     const list = filteredHistory();
     if (!list.length) { toast('沒有可以匯出的紀錄', 'error'); return; }
-    const cell = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    // 開頭為 =、+、-、@ 等字元時補上單引號，避免 Excel 打開誤當公式執行或顯示 #NAME?
+    const safeCsv = (v) => { const s = String(v ?? ''); return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s; };
+    const cell = (v) => `"${safeCsv(v).replace(/"/g, '""')}"`;
     const rows = [['日期', '年級', '學生', '輔導對象', '輔導方式', '晤談地點', '輔導類別', '狀況細節', fmt.kpLabel, fmt.ctLabel]];
     list.forEach((r) => {
       const f = r.form || {};
@@ -2804,40 +2874,56 @@
     }
     let rec = null;
     let activeBtn = null;
-    const stop = () => { if (rec) rec.stop(); };
+    stopSpeech = (onlyTarget) => {
+      if (!rec) return;
+      if (onlyTarget && activeBtn && `#${activeBtn.dataset.target}` !== onlyTarget) return;
+      rec.stop();
+    };
     mics.forEach((btn) => {
       btn.addEventListener('click', () => {
-        if (rec && activeBtn === btn) { stop(); return; }
-        stop();
+        if (rec && activeBtn === btn) { stopSpeech(); return; }
+        stopSpeech();
         const ta = $(`#${btn.dataset.target}`);
+        const seatAtStart = btn.dataset.target === 'bNote' ? batch.active : null;
         let base = ta.value;
-        rec = new SR();
-        rec.lang = 'zh-TW';
-        rec.continuous = true;
-        rec.interimResults = true;
+        let lastInterim = '';
+        const current = new SR();
+        current.lang = 'zh-TW';
+        current.continuous = true;
+        current.interimResults = true;
+        rec = current;
         activeBtn = btn;
         btn.classList.add('recording');
         btn.textContent = '⏹ 停止';
-        rec.onresult = (ev) => {
+        current.onresult = (ev) => {
           let interim = '';
           for (let i = ev.resultIndex; i < ev.results.length; i += 1) {
             const r = ev.results[i];
             if (r.isFinal) base += r[0].transcript;
             else interim += r[0].transcript;
           }
+          lastInterim = interim;
+          if (seatAtStart !== null && batch.active !== seatAtStart) return;
           ta.value = base + interim;
+          ta.dispatchEvent(new Event('input', { bubbles: true }));
         };
-        rec.onerror = (ev) => {
+        current.onerror = (ev) => {
           if (ev.error === 'not-allowed') toast('瀏覽器沒有麥克風權限', 'error');
         };
-        rec.onend = () => {
+        current.onend = () => {
           btn.classList.remove('recording');
           btn.textContent = '🎤 語音輸入';
-          ta.value = base;
-          if (activeBtn === btn) { rec = null; activeBtn = null; }
-          saveDraftSoon();
+          // 停止時保留最後還沒定案的辨識文字，避免最後半句蒸發
+          if (lastInterim) { base += lastInterim; lastInterim = ''; }
+          if (seatAtStart !== null && batch.active !== seatAtStart) {
+            if (batch.seats[seatAtStart]) { batch.seats[seatAtStart].note = base; saveBatchSoon(); }
+          } else {
+            ta.value = base;
+            ta.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          if (rec === current) { rec = null; activeBtn = null; }
         };
-        try { rec.start(); } catch { toast('無法啟動語音輸入', 'error'); }
+        try { current.start(); } catch { toast('無法啟動語音輸入', 'error'); }
       });
     });
   }
@@ -2945,8 +3031,9 @@
     $('#btnHelpDemo').addEventListener('click', () => { $('#helpDialog').close(); switchView('single'); showDemo(); });
     $('#btnBatchStop').addEventListener('click', () => {
       batchStop = true;
+      if (batchCtl) batchCtl.abort();
       $('#btnBatchStop').hidden = true;
-      setBatchProgress(0, 0, '正在停止…（目前這一位做完就停）');
+      setBatchProgress(0, 0, '已停止');
     });
 
     // 逐步引導
@@ -3065,12 +3152,16 @@
 
     // 紀錄本
     $('#btnHistory').addEventListener('click', () => {
+      clearHistoryUndo();
       $('#historySearch').value = '';
       switchHistTab('list');
       renderHistory();
       renderBackupHint();
       $('#historyDialog').showModal();
     });
+    $('#historyDialog').addEventListener('close', clearHistoryUndo);
+    $('#btnHistoryUndo').addEventListener('click', restoreDeletedRecord);
+    $('#btnCopyTimeline').addEventListener('click', copyTimeline);
     $('#btnBackup').addEventListener('click', exportBackup);
     ['#historySearch', '#historyStudent', '#historyFrom', '#historyTo'].forEach((sel) => {
       $(sel).addEventListener(sel === '#historySearch' ? 'input' : 'change', renderHistory);
@@ -3099,7 +3190,17 @@
       renderHistory();
     });
 
-    // 網路狀態
+    // 網路狀態與離開防呆（批次產生中，或公用電腦模式有未備份紀錄時提醒）
+    const hasUnsavedExitRisk = () => {
+      if (batchBusy) return true;
+      if (!isPublicMode()) return false;
+      return unbackedCount() > 0 || Object.values(batch.results).some((r) => r.keyPoints || r.contact);
+    };
+    window.addEventListener('beforeunload', (e) => {
+      if (!hasUnsavedExitRisk()) return;
+      e.preventDefault();
+      e.returnValue = '';
+    });
     window.addEventListener('offline', () => {
       renderOnline();
       toast('網路中斷了：AI 暫時不能產生，草稿會自動保存', 'error', 5000);

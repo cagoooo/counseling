@@ -1475,3 +1475,157 @@ test('Service Worker 快取防護：離線時新版快取不會把不同版本�
     srv.close();
   }
 });
+
+// ---------------------------------------------------------------------------
+// 2026.12.25 體驗與安全強化：語音不吃字、批次秒停與防誤關、Email 遮蔽與 CSV 防呆、歷程複製、誤刪復原、PWA 圖示快取
+test('語音輸入：停止時保留未定案的最後半句並存檔；批次補充說明也支援語音輸入', async ({ page }) => {
+  await page.addInitScript(() => {
+    window.__srList = [];
+    window.SpeechRecognition = class FakeSR {
+      constructor() { window.__srList.push(this); }
+      start() { this.started = true; }
+      stop() { if (this.onend) this.onend(); }
+    };
+  });
+  await ready(page);
+  await page.goto('/');
+  await page.click('.mic[data-target="event"]');
+  await page.evaluate(() => {
+    const sr = window.__srList.at(-1);
+    sr.onresult({
+      resultIndex: 0,
+      results: [
+        Object.assign([{ transcript: '下課搶球，' }], { isFinal: true }),
+        Object.assign([{ transcript: '已先道歉' }], { isFinal: false }),
+      ],
+    });
+  });
+  await page.click('.mic[data-target="event"]'); // 停止錄音
+  await expect(page.locator('#event')).toHaveValue('下課搶球，已先道歉');
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('crh.draft')).form.event)).toBe('下課搶球，已先道歉');
+
+  // 批次模式補充說明也支援語音輸入且保留未定案文字
+  await page.click('#tabBatch');
+  await page.click('.seat[data-seat="1"]');
+  await page.click('.mic[data-target="bNote"]');
+  await page.evaluate(() => {
+    const sr = window.__srList.at(-1);
+    sr.onresult({
+      resultIndex: 0,
+      results: [Object.assign([{ transcript: '忘記帶聯絡簿' }], { isFinal: false })],
+    });
+  });
+  await page.click('.mic[data-target="bNote"]');
+  await expect(page.locator('#bNote')).toHaveValue('忘記帶聯絡簿');
+  await page.waitForTimeout(500);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('crh.batch')).seats['1'].note)).toBe('忘記帶聯絡簿');
+});
+
+test('批次停止秒停與離開提醒：卡在慢網路時按停止立刻取消；公用電腦未備份時觸發離開確認', async ({ page }) => {
+  await page.route(API, () => {}); // 模擬網路一直卡住沒回應
+  await ready(page);
+  await page.goto('/');
+  await page.click('#tabBatch');
+  await page.click('.seat[data-seat="1"]');
+  await page.click('#batchTagLib [data-tag="遲到"]');
+  await page.click('#btnBatchGenerate');
+  await expect(page.locator('#btnBatchStop')).toBeVisible();
+  // 批次產生中應有離開確認
+  const warnBusy = await page.evaluate(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; });
+  expect(warnBusy).toBe(true);
+  await page.click('#btnBatchStop');
+  await expect(page.locator('#btnBatchGenerate')).toBeEnabled({ timeout: 2500 });
+  await expect(page.locator('#batchProgressText')).toContainText('已停止');
+  await expect(page.locator('.batch-card.has-error')).toHaveCount(0);
+  // 一般模式閒置時不打擾
+  const warnIdle = await page.evaluate(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; });
+  expect(warnIdle).toBe(false);
+
+  // 公用電腦模式有未備份紀錄時應有離開確認，備份後解除
+  await page.evaluate(() => localStorage.setItem('crh.history', JSON.stringify([{ id: 'p1', savedAt: '2026-12-25T01:00:00Z', form: { studentName: '王小明' }, keyPoints: 'k', contact: 'c' }])));
+  await page.click('#btnSettings');
+  page.once('dialog', (d) => d.accept());
+  await page.check('#publicMode');
+  const warnPublic = await page.evaluate(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; });
+  expect(warnPublic).toBe(true);
+  await page.click('#settingsDialog [data-close]');
+  await page.click('#btnHistory');
+  await Promise.all([page.waitForEvent('download'), page.click('#btnBackup')]);
+  const warnBacked = await page.evaluate(() => { const ev = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(ev); return ev.defaultPrevented; });
+  expect(warnBacked).toBe(false);
+});
+
+test('隱私與匯出防呆：送出前自動遮蔽 Email；CSV 匯出防範 Excel 公式誤判', async ({ page }) => {
+  const calls = await mockGemini(page);
+  await ready(page, {
+    storage: {
+      'crh.history': [
+        { id: 'f1', savedAt: '2026-12-25T01:00:00Z', form: { studentName: '王小明', date: '2026-12-25', method: '電話聯繫', categories: ['生活常規'] }, keyPoints: '=SUM(A1:A2)', contact: '- 作業缺交\n+1 遲到' },
+      ],
+    },
+  });
+  await page.goto('/');
+  await page.fill('#event', '家長來信 mom.lin@gmail.com 並副本 dad_01@mail2.smes.tyc.edu.tw 討論近況');
+  await generate(page);
+  expect(calls[0].user).toContain('[信箱已遮蔽]');
+  expect(calls[0].user).not.toMatch(/mom\.lin|dad_01|gmail\.com|smes\.tyc/);
+
+  await page.click('#btnHistory');
+  const [dl] = await Promise.all([page.waitForEvent('download'), page.click('#btnExportCsv')]);
+  const csv = readFileSync(await dl.path(), 'utf8');
+  expect(csv).toContain(`"'=SUM(A1:A2)"`);
+  expect(csv).toContain(`"'- 作業缺交`);
+});
+
+test('紀錄本：一鍵複製個案歷程（依時間由舊到新、僅含篩選結果）且手機不爆版', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  const mk = (id, name, date, cat, kp, ct) => ({ id, savedAt: `${date}T08:00:00.000Z`, form: { studentName: name, date, method: '個別晤談', categories: [cat] }, keyPoints: kp, contact: ct });
+  await ready(page, {
+    storage: {
+      'crh.history': [
+        mk('1', '王小明', '2026-10-06', '學習適應', '第二次上課專注度提升。', '教師鼓勵持續保持。'),
+        mk('2', '陳美美', '2026-10-10', '情緒困擾', '美美心情低落。', '導師陪伴傾聽。'),
+        mk('3', '王小明', '2026-09-15', '人際關係', '第一次與同學搶球。', '引導道歉並約定先用說的。'),
+      ],
+    },
+  });
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.goto('/');
+  await page.click('#btnHistory');
+  await page.selectOption('#historyStudent', '王小明');
+  const over = await page.evaluate(() => { const d = document.querySelector('#historyDialog'); return d.scrollWidth - d.clientWidth; });
+  expect(over).toBeLessThanOrEqual(0);
+  await page.click('#btnCopyTimeline');
+  const clip = await page.evaluate(() => navigator.clipboard.readText());
+  expect(clip).toContain('【個案輔導歷程｜王小明】');
+  expect(clip).toContain('第 1 次');
+  expect(clip).toContain('第 2 次');
+  expect(clip.indexOf('第一次與同學搶球')).toBeLessThan(clip.indexOf('第二次上課專注度提升'));
+  expect(clip).not.toContain('陳美美');
+});
+
+test('紀錄本：刪除單筆可於 5 秒內按復原救回，筆數與資料同步還原', async ({ page }) => {
+  const mk = (id, name, date) => ({ id, savedAt: `${date}T08:00:00.000Z`, form: { studentName: name, date, method: '個別晤談', categories: ['生活常規'] }, keyPoints: `${name}重點`, contact: `${name}聯繫` });
+  await ready(page, { storage: { 'crh.history': [mk('1', '王小明', '2026-10-06'), mk('2', '陳美美', '2026-10-05')] } });
+  await page.goto('/');
+  await page.click('#btnHistory');
+  await expect(page.locator('.history-item')).toHaveCount(2);
+  await page.locator('.history-item[data-id="1"] [data-act="delete"]').click();
+  await expect(page.locator('.history-item')).toHaveCount(1);
+  await expect(page.locator('#historyCount')).toHaveText('1');
+  await expect(page.locator('#historyUndoBar')).toBeVisible();
+  await page.click('#btnHistoryUndo');
+  await expect(page.locator('#historyUndoBar')).toBeHidden();
+  await expect(page.locator('.history-item')).toHaveCount(2);
+  await expect(page.locator('#historyCount')).toHaveText('2');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('crh.history')).map((r) => r.id))).toEqual(['1', '2']);
+});
+
+test('PWA 預先快取包含 manifest 所有圖示（含 maskable）', async () => {
+  const manifest = JSON.parse(readFileSync('manifest.webmanifest', 'utf8'));
+  const sw = readFileSync('sw.js', 'utf8');
+  for (const icon of manifest.icons) {
+    expect(sw).toContain(`./${icon.src}`);
+  }
+});
