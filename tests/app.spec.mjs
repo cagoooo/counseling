@@ -895,6 +895,15 @@ test('選「不是姓名」就照原文送出，之後不再問；一般敘述�
   }
 });
 
+test('名字裡有「有、和、學」等常用字也抓得到，稱謂不會誤問', async ({ page }) => {
+  await mockGemini(page);
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#event', '林有志推了陳和平，後來李學文去找王老師和林同學');
+  await page.click('#btnGenerate');
+  await expect(page.locator('#nameRows strong')).toHaveText(['林有志', '陳和平', '李學文']);
+});
+
 test('四個字的姓名只寫後兩個字也會遮', async ({ page }) => {
   const calls = await mockGemini(page);
   await ready(page);
