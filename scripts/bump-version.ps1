@@ -1,4 +1,4 @@
-﻿# 升版：同步 version.json、sw.js、sw-register.js 與 index.html 裡的版本號
+﻿# 升版：同步 version.json、sw.js、sw-register.js、app.js 與 index.html 裡的版本號
 # 用法：powershell -ExecutionPolicy Bypass -File scripts/bump-version.ps1 -Notes "這次改了什麼"
 param([string]$Notes = "內容更新")
 $ErrorActionPreference = "Stop"
@@ -21,6 +21,7 @@ $json = "{`n  `"version`": `"$ver`",`n  `"notes`": `"$($Notes -replace '"', '\"'
 $rules = @(
   @("sw.js",          "const BUILD_VERSION = '[^']*';", "const BUILD_VERSION = '$ver';"),
   @("sw-register.js", "var APP_VERSION = '[^']*';",     "var APP_VERSION = '$ver';"),
+  @("app.js",         "const APP_VERSION = '[^']*';",   "const APP_VERSION = '$ver';"),
   @("index.html",     "\?v=[0-9][0-9.\-]*",             "?v=$ver")
 )
 foreach ($r in $rules) {

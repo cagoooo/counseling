@@ -1,6 +1,71 @@
 'use strict';
 
 (() => {
+  const APP_VERSION = '2026.12.25-6';
+
+  // ---------- 舊版網頁快取配到新版程式：自動自癒，不當機、不送假錯誤 ----------
+  // GitHub Pages 會忽略 ?v=... 直接給最新 app.js；若手機仍開著舊版 index.html，
+  // 頁面可能缺新元件導致啟動崩潰。一進場先核對版本，不合就清快取重抓新版網頁（每版最多自動重整一次）。
+  const HEAL_KEY = 'crh.verHeal';
+  const htmlVer = (document.querySelector('script[src*="app.js"]')?.src.match(/v=([\d.-]+)/) || [])[1] || '';
+  if (htmlVer && htmlVer !== APP_VERSION) {
+    const clearAppCaches = async () => {
+      try {
+        if ('caches' in window) {
+          const keys = await caches.keys();
+          await Promise.all(keys.filter((k) => k.startsWith('crh-')).map((k) => caches.delete(k)));
+        }
+        if ('serviceWorker' in navigator) {
+          const reg = await navigator.serviceWorker.getRegistration();
+          if (reg?.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+          else if (reg) await reg.update().catch(() => {});
+        }
+      } catch { /* 無痕模式或內建瀏覽器不支援時略過 */ }
+    };
+    const showHealBar = () => {
+      if (document.getElementById('crh-ver-heal-bar') || !document.body) return;
+      if (!document.getElementById('crh-ver-heal-style')) {
+        const s = document.createElement('style');
+        s.id = 'crh-ver-heal-style';
+        s.textContent = '#crh-ver-heal-bar{position:fixed;z-index:10000;left:50%;top:max(14px,env(safe-area-inset-top));transform:translateX(-50%);width:max-content;max-width:calc(100vw - 24px);display:flex;align-items:center;gap:12px;background:#1f4d44;color:#fff;padding:12px 14px 12px 18px;border-radius:16px;box-shadow:0 14px 34px -10px rgba(0,0,0,.45);font:16px/1.5 "PingFang TC","Microsoft JhengHei","Noto Sans TC",system-ui,sans-serif}#crh-ver-heal-bar .vh-msg{display:flex;flex-direction:column}#crh-ver-heal-bar .vh-sub{font-size:14px;opacity:.85}#crh-ver-heal-go{cursor:pointer;border:0;font:inherit;background:#f3b46b;color:#3b2406;font-weight:700;padding:8px 16px;border-radius:999px;white-space:nowrap}@media (max-width:560px){#crh-ver-heal-bar{left:12px;right:12px;top:auto;bottom:max(12px,env(safe-area-inset-bottom));transform:none;width:auto;flex-direction:column;align-items:stretch}#crh-ver-heal-go{min-height:48px;border-radius:14px;font-size:17px}}';
+        document.head.appendChild(s);
+      }
+      const b = document.createElement('div');
+      b.id = 'crh-ver-heal-bar';
+      b.setAttribute('role', 'status');
+      b.setAttribute('aria-live', 'polite');
+      b.innerHTML = '<div class="vh-msg"><strong>✨ 輔導紀錄小幫手已更新</strong><span class="vh-sub">請按一下重新整理載入最新畫面，填寫中的內容都會保留。</span></div><button type="button" id="crh-ver-heal-go">重新整理</button>';
+      document.body.appendChild(b);
+      document.getElementById('crh-ver-heal-go').addEventListener('click', () => {
+        try { sessionStorage.removeItem(HEAL_KEY); } catch { /* 忽略 */ }
+        Promise.allSettled([
+          clearAppCaches(),
+          fetch(location.href, { cache: 'reload', headers: { Accept: 'text/html' } }),
+        ]).finally(() => location.reload());
+      });
+    };
+    let tried = false;
+    try { tried = sessionStorage.getItem(HEAL_KEY) === APP_VERSION; } catch { tried = true; }
+    if (tried) {
+      showHealBar();
+      return;
+    }
+    try { sessionStorage.setItem(HEAL_KEY, APP_VERSION); } catch { /* 忽略 */ }
+    (async () => {
+      try {
+        const res = await fetch(location.href, { cache: 'reload', headers: { Accept: 'text/html' } });
+        const html = res.ok ? await res.text() : '';
+        if (!html.includes(`v=${APP_VERSION}`)) { showHealBar(); return; }
+        await clearAppCaches();
+        location.reload();
+      } catch {
+        showHealBar();
+      }
+    })();
+    return;
+  }
+  try { sessionStorage.removeItem(HEAL_KEY); } catch { /* 忽略 */ }
+
   const API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
   const KEYS = {
     apiKey: 'crh.apiKey',
@@ -2487,7 +2552,7 @@
       const day = readDay();
       if (!day.ok) { day.ok = true; store.set('localStorage', KEYS.lastOpen, JSON.stringify(day)); }
     }
-    const version = (document.querySelector('script[src*="app.js"]')?.src.match(/v=([\d.-]+)/) || [])[1] || '';
+    const version = APP_VERSION;
     const body = JSON.stringify({ tool: 'counseling', version, device: deviceType(), source: sourceType(), counts, codes });
     // 回報失敗就算了，不重送、不影響老師使用
     try {

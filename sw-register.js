@@ -3,9 +3,12 @@
 (function () {
   'use strict';
 
-  var APP_VERSION = '2026.12.25-5';
+  var APP_VERSION = '2026.12.25-6';
   var BAR_ID = 'sw-update-bar';
   var params = new URLSearchParams(location.search);
+  var scriptEl = document.querySelector('script[src*="app.js"]') || document.querySelector('script[src*="sw-register.js"]');
+  var htmlMatch = scriptEl && scriptEl.src.match(/v=([\d.-]+)/);
+  var PAGE_VERSION = (htmlMatch && htmlMatch[1]) || APP_VERSION;
 
   // 頁尾顯示目前版本
   document.addEventListener('DOMContentLoaded', function () {
@@ -64,7 +67,7 @@
   }
 
   function showBar() {
-    if (document.getElementById(BAR_ID) || !document.body) return;
+    if (document.getElementById(BAR_ID) || document.getElementById('crh-ver-heal-bar') || !document.body) return;
     injectStyle();
     var b = document.createElement('div');
     b.id = BAR_ID;
@@ -127,7 +130,7 @@
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (d && d.version === APP_VERSION && SW_REG && SW_REG.waiting) {
+        if (d && d.version === APP_VERSION && d.version === PAGE_VERSION && SW_REG && SW_REG.waiting) {
           SILENT = true;
           SW_REG.waiting.postMessage({ type: 'SKIP_WAITING' });
         } else {
@@ -153,7 +156,7 @@
     fetch('version.json?t=' + Date.now(), { cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
       .then(function (d) {
-        if (d && d.version && d.version !== APP_VERSION) {
+        if (d && d.version && (d.version !== APP_VERSION || d.version !== PAGE_VERSION)) {
           if (SW_REG) SW_REG.update().catch(function () {});
           showBar();
         }

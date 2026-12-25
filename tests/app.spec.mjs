@@ -60,13 +60,14 @@ function trackErrors(page) {
 }
 
 // ---------------------------------------------------------------------------
-test('載入沒有錯誤，四處版本號一致，頁尾署名正確', async ({ page }) => {
+test('載入沒有錯誤，五處版本號一致，頁尾署名正確', async ({ page }) => {
   const errors = trackErrors(page);
   await ready(page);
   await page.goto('/');
   const ver = JSON.parse(readFileSync('version.json', 'utf8')).version;
   await expect(page.locator('#appVersion')).toHaveText(`v${ver}`);
   expect(readFileSync('sw.js', 'utf8')).toContain(`const BUILD_VERSION = '${ver}'`);
+  expect(readFileSync('app.js', 'utf8')).toContain(`const APP_VERSION = '${ver}'`);
   const html = readFileSync('index.html', 'utf8');
   const vs = [...html.matchAll(/\?v=([0-9.\-]+)/g)].map((m) => m[1]);
   expect(vs.length).toBeGreaterThanOrEqual(5);
@@ -1356,4 +1357,121 @@ test('更新通知（App 內建瀏覽器沒有 Service Worker）：一樣會跳�
     await page.click('#sw-go');
     await expect(page.locator('#appVersion')).toHaveText('v2099.01.01-1', { timeout: 10000 });
   } finally { srv.close(); }
+});
+
+// ---------------------------------------------------------------------------
+// 舊版網頁快取配到新版程式：自動自癒、不報錯、不無限重整、不混搭離線快取
+async function mismatchServer({ staleHtmlCount = 1 } = {}) {
+  const real = JSON.parse(readFileSync('version.json', 'utf8')).version;
+  const oldVer = '2026.11.17-1';
+  const freshHtml = readFileSync('index.html', 'utf8');
+  // 模擬 2026.11.17-1 的舊網頁：版本號是舊的，且沒有後來才加的 #inAppBanner
+  const staleHtml = freshHtml
+    .replaceAll(`?v=${real}`, `?v=${oldVer}`)
+    .replace(/<div class="inapp-banner[\s\S]*?<\/div>\s*<\/div>/, '');
+  let htmlHits = 0;
+  let staleLeft = staleHtmlCount;
+  const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, 'http://x').pathname.replace(/^\/$/, '/index.html');
+    if (path === '/index.html') {
+      htmlHits += 1;
+      const useStale = staleLeft > 0;
+      if (staleLeft > 0) staleLeft -= 1;
+      res.writeHead(200, { 'Content-Type': types['.html'], 'Cache-Control': 'max-age=600' });
+      res.end(useStale ? staleHtml : freshHtml);
+      return;
+    }
+    try {
+      const body = readFileSync(`.${path}`);
+      const ext = extname(path);
+      res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream', 'Cache-Control': 'max-age=600' });
+      res.end(body);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise((ok) => { server.listen(0, ok); });
+  return {
+    real,
+    oldVer,
+    url: `http://localhost:${server.address().port}/`,
+    getHtmlHits: () => htmlHits,
+    setStaleLeft: (n) => { staleLeft = n; },
+    close: () => server.close(),
+  };
+}
+
+test('版本錯位自癒：舊版網頁配到新版程式時自動重抓新版、不報錯、不送假錯誤統計、草稿保留', async ({ page }) => {
+  const srv = await mismatchServer({ staleHtmlCount: 1 });
+  try {
+    const errors = trackErrors(page);
+    const sent = await collectStats(page);
+    await ready(page, { storage: { 'crh.draft': { form: { event: '舊快取重抓前的草稿' } } } });
+    await page.goto(srv.url);
+    // 自動重抓後，頁面上應已換成新版 HTML（有 #inAppBanner 且版本符合）
+    await expect(page.locator('#inAppBanner')).toBeAttached({ timeout: 10000 });
+    const scriptSrc = await page.locator('script[src*="app.js"]').getAttribute('src');
+    expect(scriptSrc).toContain(`v=${srv.real}`);
+    await expect(page.locator('#event')).toHaveValue('舊快取重抓前的草稿');
+    await page.click('#btnSettings');
+    await expect(page.locator('#settingsDialog')).toBeVisible();
+    await page.waitForTimeout(500);
+    expect(errors).toEqual([]);
+    const hasJsErr = sent.some((x) => { const d = JSON.parse(x); return (d.counts && d.counts.jsError) || Object.keys(d.codes || {}).some((k) => k.startsWith('js:')); });
+    expect(hasJsErr).toBe(false);
+  } finally { srv.close(); }
+});
+
+test('版本錯位自癒：若重試仍拿到舊網頁不陷入無限重整，顯示友善更新條且手動點擊可恢復', async ({ page }) => {
+  const srv = await mismatchServer({ staleHtmlCount: 99 });
+  try {
+    const errors = trackErrors(page);
+    const sent = await collectStats(page);
+    await ready(page);
+    await page.goto(srv.url);
+    await expect(page.locator('#crh-ver-heal-bar')).toBeVisible({ timeout: 10000 });
+    const hitsAfterStop = srv.getHtmlHits();
+    await page.waitForTimeout(1200);
+    expect(srv.getHtmlHits()).toBe(hitsAfterStop); // 不會無限重整
+    expect(hitsAfterStop).toBeLessThanOrEqual(3);
+    expect(errors).toEqual([]);
+    expect(sent.some((x) => JSON.parse(x).counts?.jsError)).toBe(false);
+    // 伺服器恢復提供新版後，點按鈕即可恢復正常
+    srv.setStaleLeft(0);
+    await page.click('#crh-ver-heal-go');
+    await expect(page.locator('#inAppBanner')).toBeAttached({ timeout: 10000 });
+    await expect(page.locator('#crh-ver-heal-bar')).toHaveCount(0);
+    await page.click('#btnSettings');
+    await expect(page.locator('#settingsDialog')).toBeVisible();
+  } finally { srv.close(); }
+});
+
+test('版本錯位自癒：同版已重試過一次時不再自動發請求重整，直接顯示友善更新條', async ({ page }) => {
+  const srv = await mismatchServer({ staleHtmlCount: 1 });
+  try {
+    const errors = trackErrors(page);
+    await page.addInitScript((v) => { sessionStorage.setItem('crh.verHeal', v); }, srv.real);
+    await ready(page);
+    await page.goto(srv.url);
+    await expect(page.locator('#crh-ver-heal-bar')).toBeVisible({ timeout: 5000 });
+    await page.waitForTimeout(800);
+    expect(srv.getHtmlHits()).toBe(1); // 只有首次開啟，不會再自動重抓或無限重整
+    expect(errors).toEqual([]);
+  } finally { srv.close(); }
+});
+
+test('Service Worker 快取防護：離線時新版快取不會把不同版本號的 JS 混搭給舊網頁', async ({ page, context }) => {
+  const srv = await versionServer();
+  try {
+    await ready(page);
+    await page.goto(`${srv.url}?sw=1`);
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 10000 });
+    await context.setOffline(true);
+    const sameOk = await page.evaluate((v) => fetch(`./app.js?v=${v}`).then((r) => r.ok).catch(() => false), srv.real);
+    const mismatchOk = await page.evaluate(() => fetch('./app.js?v=2026.11.17-1').then((r) => r.ok).catch(() => false));
+    expect(sameOk).toBe(true);
+    expect(mismatchOk).toBe(false);
+  } finally {
+    await context.setOffline(false);
+    srv.close();
+  }
 });

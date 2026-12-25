@@ -1,6 +1,6 @@
 // 輔導紀錄小幫手 Service Worker
 // BUILD_VERSION 每次部署都要變（執行 scripts/bump-version.ps1），瀏覽器才會偵測到新版
-const BUILD_VERSION = '2026.12.25-5';
+const BUILD_VERSION = '2026.12.25-6';
 const CACHE_PREFIX = 'crh-';
 const CACHE = `${CACHE_PREFIX}${BUILD_VERSION}`;
 const PRECACHE = [
@@ -20,8 +20,11 @@ const PRECACHE = [
 
 self.addEventListener('install', (event) => {
   // 不自動 skipWaiting：讓新版停在 waiting，由使用者在通知列決定何時套用
+  // 用 cache: 'no-cache' 避免把瀏覽器 HTTP 快取裡的舊版 index.html 收進新快取
   event.waitUntil(
-    caches.open(CACHE).then((cache) => Promise.allSettled(PRECACHE.map((u) => cache.add(u)))),
+    caches.open(CACHE).then((cache) => Promise.allSettled(
+      PRECACHE.map((u) => cache.add(new Request(u, { cache: 'no-cache' }))),
+    )),
   );
 });
 
@@ -74,18 +77,20 @@ self.addEventListener('fetch', (event) => {
   }
 
   // 其他資源（CSS／JS 帶版本號、圖示）：先用快取，沒有才上網並存起來
+  const reqVer = url.searchParams.get('v');
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
       return fetch(req)
         .then((res) => {
-          if (res && res.status === 200 && res.type === 'basic') {
+          // 帶版本號的資源若版本和本版 SW 不符，不存進快取，避免把新版 JS 存成舊版檔名
+          if (res && res.status === 200 && res.type === 'basic' && (!reqVer || reqVer === BUILD_VERSION)) {
             const copy = res.clone();
             caches.open(CACHE).then((c) => c.put(req, copy));
           }
           return res;
         })
-        .catch(() => caches.match(req, { ignoreSearch: true }));
+        .catch(() => (reqVer ? Response.error() : caches.match(req, { ignoreSearch: true })));
     }),
   );
 });
