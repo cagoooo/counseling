@@ -14,6 +14,10 @@
     publicMode: 'crh.publicMode',
     format: 'crh.format',
     onboarded: 'crh.onboarded',
+    models: 'crh.models', // 這把金鑰可用的模型清單（自動換模型用）
+    badModels: 'crh.badModels', // 暫時不用的模型：{ 模型: 到期時間 }
+    noStats: 'crh.noStats', // '1'＝老師關閉匿名統計
+    lastOpen: 'crh.lastOpen',
   };
 
   const CATEGORIES = ['人際關係', '情緒困擾', '學習適應', '生活常規', '行為偏差', '家庭關係', '身心健康', '校園安全', '生涯興趣', '其他'];
@@ -140,8 +144,12 @@
   function loadHistory() {
     try { return JSON.parse(store.get(dataArea(), KEYS.history) || '[]'); } catch { return []; }
   }
+  // 回傳有沒有真的存進去；存不進去時由這裡顯示原因，呼叫端不可再顯示「已存入」
   function saveHistory(list) {
-    if (!store.set(dataArea(), KEYS.history, JSON.stringify(list))) toast('瀏覽器無法儲存（可能是私密視窗）', 'error');
+    if (store.set(dataArea(), KEYS.history, JSON.stringify(list))) return true;
+    toast('⚠️ 沒有存進紀錄本：瀏覽器空間已滿或不允許儲存（例如私密視窗）。請先「複製」內容，並到紀錄本「備份成檔案」', 'error', 9000);
+    track('saveFail');
+    return false;
   }
 
   // ---------- 小工具 ----------
@@ -339,7 +347,7 @@
     draftTimer = setTimeout(saveDraft, 400);
   }
   function saveDraft() {
-    const data = { form: readForm(), keyPoints: $('#keyPoints').value, contact: $('#contact').value };
+    const data = { form: readForm(), keyPoints: $('#keyPoints').value, contact: $('#contact').value, names: outNames, recordId };
     store.set(dataArea(), KEYS.draft, JSON.stringify(data));
   }
   function loadDraft() {
@@ -349,6 +357,8 @@
       fillForm(d.form);
       $('#keyPoints').value = d.keyPoints || '';
       $('#contact').value = d.contact || '';
+      outNames = Array.isArray(d.names) ? d.names : [];
+      recordId = d.recordId || '';
       return true;
     } catch { return false; }
   }
@@ -378,7 +388,7 @@
   let roster = loadRoster();
   function saveRoster(map) {
     roster = map;
-    store.set(dataArea(), KEYS.roster, JSON.stringify(map));
+    return store.set(dataArea(), KEYS.roster, JSON.stringify(map));
   }
   const rosterName = (k) => roster[String(k)] || '';
   const seatLabel = (k) => (rosterName(k) ? `${k} 號 ${rosterName(k)}` : `${k} 號`);
@@ -411,23 +421,47 @@
   // ---------- 去識別化 ----------
   const splitNames = (s) => (s || '').split(/[,，、;；\s]+/).map((x) => x.trim()).filter((x) => x.length >= 2);
 
+  // 只寫「名」的寫法：王小明→小明、歐陽小明→小明、張簡小明→小明；含「·」的族名拆開各段
+  function givenNames(name) {
+    if (/^[一-鿿]{3}$/.test(name)) return [name.slice(1)];
+    if (/^[一-鿿]{4}$/.test(name)) return [name.slice(2), name.slice(1)];
+    if (/[·．.]/.test(name)) return name.split(/[·．.]+/).filter((x) => x.length >= 2);
+    return [];
+  }
+
+  // 畫面上的結果用過哪些真實姓名（依代號順序）。前次紀錄帶進來的同學不在表單裡，
+  // 改寫前若不記得這份名單，真名就會直接送給 AI
+  let outNames = [];
+  const codeRank = (code) => (code === '甲生' ? -1 : OTHER_CODES.includes(code) ? OTHER_CODES.indexOf(code) : 100 + Number(code.replace(/\D/g, '')));
+  const realNames = (aliases) => aliases.filter((a) => !a.variant).sort((a, b) => codeRank(a.code) - codeRank(b.code)).map((a) => a.real);
+  // 用聯集：按「復原」回到上一版時，上一版的姓名仍要認得
+  const rememberNames = (aliases) => { outNames = [...new Set([...realNames(aliases), ...outNames])]; };
+  const priorOf = (form) => (form.followupId ? loadHistory().find((r) => r.id === form.followupId) : null);
+  const namesOfRecord = (r) => (r ? [(r.form && r.form.otherNames) || '', ...(Array.isArray(r.names) ? r.names : [])] : []);
+  function outputAliases(form) {
+    return buildAliases({
+      ...form,
+      otherNames: [form.otherNames, ...namesOfRecord(priorOf(form)), ...outNames].filter(Boolean).join(','),
+      extraText: [$('#keyPoints').value, $('#contact').value].join('\n'),
+    });
+  }
+
   function buildAliases(form) {
     const list = [];
     const mains = splitNames(form.studentName);
     mains.forEach((n) => list.push({ real: n, code: '甲生' }));
-    const others = splitNames(form.otherNames).filter((n) => !mains.includes(n));
+    const others = [...new Set(splitNames(form.otherNames))].filter((n) => !mains.includes(n));
     // 名冊上的同學若出現在敘述裡，也自動換代號（老師忘了填「其他相關人物」也不會外洩）
     const text = [form.event, form.handling, form.response, form.extraText].join('\n');
     Object.values(roster).forEach((n) => {
       if (mains.includes(n) || others.includes(n)) return;
-      const given = /^[一-鿿]{3}$/.test(n) ? n.slice(1) : '';
-      if (text.includes(n) || (given && text.includes(given))) others.push(n);
+      if (text.includes(n) || givenNames(n).some((g) => text.includes(g))) others.push(n);
     });
     others.forEach((n, i) => list.push({ real: n, code: OTHER_CODES[i] || `同學${i + 1}` }));
-    // 三個字的中文姓名，也把「名」（如小明）換掉
+    // 敘述裡只寫「名」（如小明）也換掉
     const extra = [];
     list.forEach(({ real, code }) => {
-      if (/^[一-鿿]{3}$/.test(real)) extra.push({ real: real.slice(1), code, variant: true });
+      givenNames(real).forEach((g) => { if (!list.some((a) => a.real === g)) extra.push({ real: g, code, variant: true }); });
     });
     return [...list, ...extra].sort((a, b) => b.real.length - a.real.length);
   }
@@ -451,6 +485,103 @@
       });
     }
     return t;
+  }
+
+  // ---------- 送出前找出還沒換成代號的疑似姓名 ----------
+  const COMPOUND_SURNAMES = '歐陽|司馬|上官|諸葛|張簡|范姜|司徒|夏侯|皇甫|公孫|慕容|令狐';
+  const SURNAMES = '陳林黃張李王吳劉蔡楊許鄭謝郭洪邱曾廖賴徐周葉蘇莊呂江何蕭羅潘簡朱鍾鐘彭游詹胡施沈余盧梁趙顏柯翁魏孫戴范宋鄧杜侯傅曹薛丁卓馬董唐藍石蔣古紀姚連馮歐程湯田康姜汪白鄒尤巫黎涂龔嚴韓袁阮童陸夏柳邵錢伍倪溫譚駱熊任甘秦顧毛章史萬俞雷饒高方';
+  // 姓氏開頭但其實是一般詞語
+  const NOT_NAME_WORDS = '許多|許願|許可|簡單|簡訊|簡報|簡短|簡易|簡直|周圍|周末|周遭|葉子|葉片|何時|何事|何人|何處|何況|何必|何種|游泳|游戲|施工|施打|施力|施以|沈默|沈迷|沈重|沈靜|沈溺|馬上|馬路|馬桶|馬虎|康復|康樂|溫和|溫柔|溫暖|溫度|溫馨|溫書|溫習|童軍|童年|童話|夏天|夏季|萬一|田徑|田野|連續|連結|連同|連忙|連帶|任何|任意|任務|任教|任性|任由|顧好|顧及|顧慮|章節|程度|程式|白天|白色|白板|白目|白紙|白飯|石頭|石門|石子|古怪|古箏|毛巾|毛病|毛筆|甘願|錢包|錢幣|熊貓|雷同|黃色|黃昏|黃牌|黃燈|黃線|張開|張貼|張口|張望|張紙|王子|王國|王牌|江湖|李子|林地|洪水|唐突|唐詩|藍色|藍球|藍天|藍筆|紀錄|紀律|紀念|尤其|嚴重|嚴厲|嚴格|嚴肅|嚴禁|杜絕|鐘聲|鐘響|鐘錶|楊桃|謝謝|謝過|蘇打|莊重|羅列|顏色|顏料|孫子|孫女|戴上|戴帽|戴口|戴眼|戴著|戴好|董事|歐洲|湯匙|湯碗|湯汁|巫師|黎明|韓國|陸續|柳丁|柳樹|駱駝|饒舌|卓越|胡鬧|胡說|胡亂|賴床|賴皮|賴在|陳述|陳列|高興|高年|高度|高聲|高空|高低|高分|高中|高處|方法|方式|方向|方便|方面|方才|方形|史上|宋代|秦朝|曾經|曾任|于是|江水|余生';
+  // 名字裡幾乎不會出現的字：出現就不是姓名
+  const NOT_NAME_CHARS = '的了是在不有我你他她它們這那個些和跟與把被給讓說話講打推罵踢搶拿丟哭笑看聽問去來到過著也都又就很沒要會因所但或對向從後前裡間點次兩三四五六七八九十師同學校班課頭手腳臉眼口嘴人事物件處室組爸媽父哥姊弟爺奶吃喝玩走跑坐站寫讀忘遲晚床得只再還已常請幫您題考試急怒難怕獨訊複度色開關多少幾每各其此未別太更最受發出入回該並且等第座位數錯碰摸撞咬抓吵鬧騎欺負嘲';
+  const NAME_AFTER = '[在今昨前當上下課早突故不沒很太又也都就卻才再還先後常總一跟和與及或把被對向將讓給請叫推打罵踢搶撞咬抓丟拿偷說講哭笑生跑走跌受因則即並是有的表告反於坐站拒嘲騎欺排覺認想要會願承道主未無遲忘缺吵玩看見找到來去發情最這那時互起動用寫交吃喝睡頂出開平近連家媽爸同小兩三已愛喜拉碰摸弄搞插傳借還拍趴躲幫談陪約帶送指]';
+  const NAME_RX = new RegExp(`(^|[\\s，。、；：！？!?,.;:（）()「」『』"'／/和跟與把被向對找叫請讓給是及或由同學生師的了說有但而因後時丟推打罵踢搶撞咬抓拿陪約帶])((?:${COMPOUND_SURNAMES})[一-鿿]{1,2}|[${SURNAMES}][一-鿿]{2})(?=$|[\\s，。、；：！？!?,.;:（）()「」『』"'／/]|${NAME_AFTER})`, 'g');
+  const NOT_NAME_RX = new RegExp(`^(?:${NOT_NAME_WORDS})`);
+  const notNames = new Set(); // 老師確認過「不是姓名」的，這次開啟期間不再問
+  function detectNames(text) {
+    const found = [];
+    String(text || '').split(/\n/).forEach((line) => {
+      NAME_RX.lastIndex = 0;
+      let m;
+      while ((m = NAME_RX.exec(line))) {
+        const w = m[2];
+        NAME_RX.lastIndex = m.index + m[1].length + 1; // 往後一個字繼續找，避免相鄰的姓名被跳過
+        const given = new RegExp(`^(?:${COMPOUND_SURNAMES})`).test(w) ? w.slice(2) : w.slice(1);
+        if (NOT_NAME_RX.test(w) || [...given].some((c) => NOT_NAME_CHARS.includes(c)) || notNames.has(w) || found.includes(w)) continue;
+        found.push(w);
+      }
+    });
+    return found;
+  }
+
+  // 問老師這些是不是姓名。rows：[{ name, group, canMain }]；回傳 null＝返回修改，或 [{ ...row, role }]
+  function askNames(rows) {
+    return new Promise((resolve) => {
+      const dlg = $('#nameDialog');
+      let mainUsed = {};
+      $('#nameRows').innerHTML = rows.map((r, i) => {
+        const main = r.canMain && !mainUsed[r.group || ''];
+        if (main) mainUsed[r.group || ''] = true;
+        return `<li><strong>${r.group ? `<small>${escapeHtml(r.group)}</small> ` : ''}${escapeHtml(r.name)}</strong>
+          <select data-i="${i}" aria-label="${escapeHtml(r.name)}是誰">
+            ${r.canMain ? `<option value="main"${main ? ' selected' : ''}>被輔導的學生</option>` : ''}
+            <option value="other"${main ? '' : ' selected'}>其他人物</option>
+            <option value="none">不是姓名</option>
+          </select></li>`;
+      }).join('');
+      mainUsed = null;
+      let result = null;
+      const ok = () => {
+        result = rows.map((r, i) => ({ ...r, role: $(`#nameRows select[data-i="${i}"]`).value }));
+        result.filter((r) => r.role === 'none').forEach((r) => notNames.add(r.name));
+        dlg.close();
+      };
+      $('#btnNameOk').addEventListener('click', ok);
+      dlg.addEventListener('close', () => { $('#btnNameOk').removeEventListener('click', ok); resolve(result); }, { once: true });
+      dlg.showModal();
+    });
+  }
+
+  // 個別輔導：送出前檢查。回傳 false＝老師選擇返回修改
+  async function confirmSingleNames(withOutput = false) {
+    const form = readForm();
+    const prior = priorOf(form);
+    const aliases = withOutput ? outputAliases(form) : buildMessages(form, 'json').aliases;
+    const texts = withOutput ? [$('#keyPoints').value, $('#contact').value]
+      : [form.event, form.handling, form.response, prior ? prior.keyPoints : '', prior ? prior.contact : ''];
+    const names = detectNames(texts.map((t) => deidentify(t, aliases)).join('\n'));
+    if (!names.length) return true;
+    track('nameWarn');
+    const res = await askNames(names.map((name) => ({ name, canMain: !form.studentName })));
+    if (!res) return false;
+    const mains = res.filter((r) => r.role === 'main').map((r) => r.name);
+    const others = [...mains.slice(1), ...res.filter((r) => r.role === 'other').map((r) => r.name)];
+    if (mains.length) $('#studentName').value = mains[0];
+    if (others.length) $('#otherNames').value = [$('#otherNames').value.trim(), ...others].filter(Boolean).join('、');
+    refreshFollowup($('#followupOn').checked ? $('#followupSelect').value : '');
+    saveDraft();
+    return true;
+  }
+
+  // 批次：檢查補充說明，確認的姓名記在該座號
+  async function confirmBatchNames(keys, withOutput = false) {
+    const rows = keys.flatMap((k) => {
+      const r = batch.results[k] || {};
+      const text = withOutput ? `${r.keyPoints || ''}\n${r.contact || ''}` : (batch.seats[k] || {}).note;
+      return detectNames(deidentify(text, seatAliases(k, text))).map((name) => ({ name, k, group: `${k} 號`, canMain: !rosterName(k) && !(batch.seats[k] || {}).name }));
+    });
+    if (!rows.length) return true;
+    track('nameWarn');
+    const res = await askNames(rows);
+    if (!res) return false;
+    res.forEach(({ k, name, role }) => {
+      const s = batch.seats[k];
+      if (!s || role === 'none') return;
+      if (role === 'main' && !s.name) s.name = name;
+      else s.others = [...new Set([...(s.others || []), name])];
+    });
+    saveBatchSoon();
+    return true;
   }
 
   // ---------- 登錄前自動品質檢查 ----------
@@ -586,7 +717,7 @@
     // 前次紀錄可能含已還原的同學姓名，一起納入代號表
     const aliases = buildAliases({
       ...form,
-      otherNames: [form.otherNames, prior && prior.form ? prior.form.otherNames : ''].filter(Boolean).join(','),
+      otherNames: [form.otherNames, ...namesOfRecord(prior)].filter(Boolean).join(','),
       extraText: prior ? `${prior.keyPoints}\n${prior.contact}` : '',
     });
     const c = { ...form, target: effectiveTarget(form.target, form.actions), prior, lenMargin: form.restoreNames ? nameMargin(aliases) : 0 };
@@ -640,27 +771,70 @@
     constructor(status, message, extra = {}) {
       super(message);
       this.status = status;
+      this.reason = extra.reason || ''; // Google 的英文原因代號，例如 API_KEY_INVALID
       this.retryAfter = extra.retryAfter || 0; // Google 建議等待秒數
       this.daily = !!extra.daily; // 每日額度用完（等一分鐘也沒用）
     }
   }
-  async function toApiError(res) {
-    let msg = '';
-    const extra = {};
+  // 不是 Google 回的錯誤：timeout 逾時、cancel 老師按取消、incomplete 回覆不完整、blocked 沒有內容、nomodel 沒有模型
+  class FlowError extends Error {
+    constructor(kind, message) { super(message); this.kind = kind; }
+  }
+  const isCancel = (e) => e instanceof FlowError && e.kind === 'cancel';
+  function toApiError(status, data) {
+    const err = (data && data.error) || {};
+    const list = Array.isArray(err.details) ? err.details : [];
+    const details = JSON.stringify(list);
+    const m = details.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
+    const info = list.find((d) => /ErrorInfo/.test((d && d['@type']) || ''));
+    const msg = String(err.message || '');
+    return new ApiError(status, msg, {
+      reason: String((info && info.reason) || err.status || '').toUpperCase().replace(/[^A-Z_]/g, '').slice(0, 40),
+      retryAfter: m ? Math.ceil(Number(m[1])) : 0,
+      daily: /PerDay/i.test(details) || /per day/i.test(msg),
+    });
+  }
+
+  const REQUEST_TIMEOUT = 60000;
+  // 連同讀取內容一起計時：學校網路卡住時不會無限轉圈；signal 是老師按的「取消」
+  async function requestJson(url, options = {}, { signal, timeout = REQUEST_TIMEOUT } = {}) {
+    const ctl = new AbortController();
+    let timedOut = false;
+    const onCancel = () => ctl.abort();
+    if (signal) {
+      if (signal.aborted) throw new FlowError('cancel', '已取消');
+      signal.addEventListener('abort', onCancel);
+    }
+    const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeout);
     try {
-      const err = (await res.json())?.error || {};
-      msg = err.message || '';
-      const details = JSON.stringify(err.details || []);
-      const m = details.match(/"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"/);
-      extra.retryAfter = m ? Math.ceil(Number(m[1])) : 0;
-      extra.daily = /PerDay/i.test(details) || /per day/i.test(msg);
-    } catch { /* 忽略 */ }
-    return new ApiError(res.status, msg, extra);
+      const res = await fetch(url, { ...options, signal: ctl.signal });
+      const text = await res.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch { /* 不是 JSON */ }
+      return { ok: res.ok, status: res.status, data };
+    } catch (e) {
+      if (timedOut) throw new FlowError('timeout', `等了 ${Math.round(timeout / 1000)} 秒 Google 還沒有回應，可能是網路較慢，請再試一次（原本的內容都還在）。`);
+      if (signal && signal.aborted) throw new FlowError('cancel', '已取消');
+      throw e;
+    } finally {
+      clearTimeout(timer);
+      if (signal) signal.removeEventListener('abort', onCancel);
+    }
+  }
+  function sleepOrCancel(ms, signal) {
+    return new Promise((resolve, reject) => {
+      if (signal && signal.aborted) { reject(new FlowError('cancel', '已取消')); return; }
+      const onCancel = () => { clearTimeout(t); reject(new FlowError('cancel', '已取消')); };
+      const t = setTimeout(() => { if (signal) signal.removeEventListener('abort', onCancel); resolve(); }, ms);
+      if (signal) signal.addEventListener('abort', onCancel, { once: true });
+    });
   }
   function friendlyError(e) {
     if (e instanceof ApiError) {
       const m = e.message || '';
-      if (/API key not valid|API_KEY_INVALID/i.test(m)) return '金鑰無效，請確認有沒有貼完整。';
+      if (/API key not valid|API_KEY_INVALID/i.test(`${m} ${e.reason}`)) return '金鑰無效，請確認有沒有貼完整。';
+      if (e.reason === 'FAILED_PRECONDITION') return '這個帳號或地區不能使用免費額度，請改用個人 Gmail 申請的金鑰。';
+      if (/REFERRER_BLOCKED/.test(e.reason)) return '這把金鑰設了網域限制，不能在這個網站使用。請到 Google AI Studio 另外建立一把。';
       if (e.status === 400) return `請求格式有誤：${m.slice(0, 120)}`;
       if (e.status === 401 || e.status === 403) return '金鑰沒有權限或已被停用，請到 Google AI Studio 確認。';
       if (e.status === 404) return '這個模型已停用或不存在，請到「⚙️ 設定」按「重新抓取」換一個模型。';
@@ -685,22 +859,73 @@
     const v = parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
     return s + v * 10;
   }
-  async function fetchModels(key) {
-    const res = await fetch(`${API_BASE}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } });
-    if (!res.ok) throw await toApiError(res);
-    const data = await res.json();
-    return (data.models || [])
+  async function fetchModels(key, signal) {
+    const res = await requestJson(`${API_BASE}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } }, { timeout: 20000, signal });
+    if (!res.ok) throw toApiError(res.status, res.data);
+    const models = ((res.data && res.data.models) || [])
       .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map((m) => ({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name }))
       .filter((m) => /^gemini-/.test(m.id) && !EXCLUDE_MODEL.test(m.id))
       .sort((a, b) => rankModel(b.id) - rankModel(a.id));
+    store.set('localStorage', KEYS.models, JSON.stringify(models.map((m) => m.id)));
+    return models;
   }
 
-  // 伺服器忙碌（429/500/503）時自動等待重試；金鑰或格式錯誤則直接回報
+  // ---------- 自動換模型：模型停用、額度用完或伺服器忙碌時，改用下一個 ----------
+  function readJson(key, fallback) {
+    try { return JSON.parse(store.get('localStorage', key) || 'null') || fallback; } catch { return fallback; }
+  }
+  const isBadModel = (id) => (readJson(KEYS.badModels, {})[id] || 0) > Date.now();
+  function markBadModel(id, hours) {
+    const now = Date.now();
+    const map = Object.fromEntries(Object.entries(readJson(KEYS.badModels, {})).filter(([, t]) => t > now));
+    map[id] = now + hours * 3600000;
+    store.set('localStorage', KEYS.badModels, JSON.stringify(map));
+  }
+  function forgetModels() { store.del('localStorage', KEYS.models); store.del('localStorage', KEYS.badModels); }
+  // 自動換只選 Flash 系列 3.0 以上：Pro 較貴、免費額度少，2.x 新金鑰不能用
+  const canFallback = (id) => /flash/.test(id) && (parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0') >= 3) && !isBadModel(id);
+  async function nextModel(tried, signal) {
+    let ids = readJson(KEYS.models, []);
+    if (!ids.length) {
+      try { ids = (await fetchModels(getApiKey(), signal)).map((m) => m.id); } catch (e) { if (isCancel(e)) throw e; }
+    }
+    return ids.find((id) => !tried.includes(id) && canFallback(id)) || '';
+  }
+
   const RETRY_DELAYS = [2000, 4000, 8000];
-  async function callGemini(system, user, { onRetry } = {}) {
-    const key = getApiKey();
-    const model = getModel();
+  let lastModel = '';
+  // 單一模型：伺服器忙碌（429/500/503）時自動等待重試；其他錯誤直接回報
+  async function callModel(model, body, { onRetry, signal, retries }) {
+    let incomplete = 0;
+    for (let attempt = 0; ; attempt += 1) {
+      const res = await requestJson(`${API_BASE}/models/${encodeURIComponent(model)}:generateContent`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': getApiKey() },
+        body,
+      }, { signal });
+      if (res.ok) {
+        const cand = res.data?.candidates?.[0];
+        const text = (cand?.content?.parts || []).map((p) => p.text || '').join('');
+        if (!text) {
+          const reason = res.data?.promptFeedback?.blockReason || cand?.finishReason || '未知';
+          throw new FlowError('blocked', `AI 沒有產生內容（原因：${reason}），請調整描述後再試。`);
+        }
+        const r = parseResult(text);
+        if (String(r.key_points || '').trim() && String(r.contact || '').trim()) return r;
+        // 回覆斷在一半：再要一次，還是不完整就回報，不能拿空白蓋掉原本的內容
+        incomplete += 1;
+        if (incomplete > 1) throw new FlowError('incomplete', 'AI 的回覆不完整，原本的內容已保留，請再按一次。');
+        continue;
+      }
+      const err = toApiError(res.status, res.data);
+      const temporary = [429, 500, 503].includes(err.status);
+      if (!temporary || err.daily || err.retryAfter > 10 || attempt >= retries) throw err; // 要等很久的交給呼叫端倒數
+      if (onRetry) onRetry(attempt + 1, RETRY_DELAYS[attempt]);
+      await sleepOrCancel(RETRY_DELAYS[attempt], signal);
+    }
+  }
+  async function callGemini(system, user, { onRetry, onSwitch, signal } = {}) {
     const body = JSON.stringify({
       systemInstruction: { parts: [{ text: system }] },
       contents: [{ role: 'user', parts: [{ text: user }] }],
@@ -714,39 +939,41 @@
         },
       },
     });
-    let res;
-    for (let attempt = 0; ; attempt += 1) {
-      res = await fetch(`${API_BASE}/models/${encodeURIComponent(model)}:generateContent`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
-        body,
-      });
-      if (res.ok) break;
-      if (res.status === 429) {
-        const err = await toApiError(res);
-        if (err.daily || err.retryAfter > 10 || attempt >= RETRY_DELAYS.length) throw err; // 要等很久的交給呼叫端倒數
-      } else if (![500, 503].includes(res.status) || attempt >= RETRY_DELAYS.length) {
-        throw await toApiError(res);
+    const errors = [];
+    const tried = [];
+    let model = getModel();
+    if (isBadModel(model)) model = (await nextModel([model], signal)) || model;
+    for (;;) {
+      tried.push(model);
+      try {
+        const r = await callModel(model, body, { onRetry, signal, retries: tried.length > 1 ? 1 : RETRY_DELAYS.length });
+        lastModel = model;
+        if (errors.some((e) => e.status === 404)) { setModel(model); renderKeyDot(); } // 原本的停用了，以後都用這個
+        return r;
+      } catch (e) {
+        if (!(e instanceof ApiError) || ![404, 429, 500, 503].includes(e.status)) throw e;
+        errors.push(e);
+        if (e.status === 404) markBadModel(model, 24 * 7);
+        else if (e.daily) markBadModel(model, 3);
+        const next = tried.length < 3 ? await nextModel(tried, signal) : '';
+        if (!next) {
+          // 都不行：優先回報「等一下就好」的錯誤，批次才會倒數後繼續
+          throw errors.find((x) => x.status === 429 && !x.daily) || errors.find((x) => x.status >= 500) || errors.find((x) => x.daily) || errors[0];
+        }
+        track('modelSwitch');
+        model = next;
+        if (onSwitch) onSwitch(next);
       }
-      if (onRetry) onRetry(attempt + 1, RETRY_DELAYS[attempt]);
-      await sleep(RETRY_DELAYS[attempt]);
     }
-    const data = await res.json();
-    const cand = data?.candidates?.[0];
-    const text = (cand?.content?.parts || []).map((p) => p.text || '').join('');
-    if (!text) {
-      const reason = data?.promptFeedback?.blockReason || cand?.finishReason || '未知';
-      throw new Error(`AI 沒有產生內容（原因：${reason}），請調整描述後再試。`);
-    }
-    return parseResult(text);
   }
 
-  async function ensureModel() {
+  async function ensureModel(signal) {
     if (getModel()) return getModel();
-    const models = await fetchModels(getApiKey());
-    if (!models.length) throw new Error('這個金鑰找不到可用的 Gemini 模型。');
-    setModel(models[0].id);
-    return models[0].id;
+    const models = await fetchModels(getApiKey(), signal);
+    const pick = models.find((m) => !isBadModel(m.id)) || models[0];
+    if (!pick) throw new FlowError('nomodel', '這個金鑰找不到可用的 Gemini 模型。');
+    setModel(pick.id);
+    return pick.id;
   }
 
   function requireKey(altHint) {
@@ -758,7 +985,7 @@
   // 切換「顯示真實姓名／全部用代號」：把目前結果直接換過去，不必重新產生
   function applyNameModeToOutput() {
     const form = readForm();
-    const aliases = buildAliases({ ...form, event: [form.event, $('#keyPoints').value, $('#contact').value].join('\n') });
+    const aliases = outputAliases(form);
     const main = aliases.find((a) => a.code === '甲生' && !a.variant);
     ['#keyPoints', '#contact'].forEach((sel) => {
       const ta = $(sel);
@@ -796,6 +1023,9 @@
     fillForm({ ...DEMO.form, date: todayStr(), length: cur.length, tone: cur.tone, nameMode: cur.nameMode });
     $('#keyPoints').value = DEMO.keyPoints;
     $('#contact').value = DEMO.contact;
+    outNames = [DEMO.form.studentName, DEMO.form.otherNames];
+    recordId = '';
+    track('demo');
     if (!readForm().restoreNames) applyNameModeToOutput();
     updateCounts();
     saveDraft();
@@ -878,8 +1108,10 @@
 
   // ---------- 個別輔導：產生與改寫 ----------
   let busy = false;
+  let cancelCtl = null; // 個別產生／改寫的「取消」
   function setBusy(on, text = 'AI 正在撰寫紀錄…') {
     busy = on;
+    cancelCtl = on ? new AbortController() : null;
     $('#overlayText').textContent = text;
     $('#btnGenerate').classList.toggle('loading', on);
     ['#btnGenerate', '#btnRegenerate', ...$$('[data-rewrite]').map((b) => b)].forEach((s) => {
@@ -900,13 +1132,15 @@
 
   async function generate() {
     if (busy) return;
-    const form = readForm();
+    let form = readForm();
     if (!form.event && !form.details.length) {
       toast('請填寫「事件經過」，或點選至少一個常見狀況', 'error');
       goStep(4, { focus: true });
       return;
     }
     if (!requireOnline() || !requireKey('不用金鑰：複製提示詞到 Gemini')) return;
+    if (!(await confirmSingleNames()) || busy) return;
+    form = readForm();
     const { system, user, aliases } = buildMessages(form, 'json');
     $('#demoNote').hidden = true;
     let autoFit = [];
@@ -915,24 +1149,32 @@
     // 按下就先帶到結果區（看得到「AI 正在撰寫」），所有螢幕寬度都要
     guideTo($('#outputCard'), { block: 'start', force: true, highlight: false });
     try {
-      const model = await ensureModel();
+      const { signal } = cancelCtl;
+      await ensureModel(signal);
       const r = await callGemini(system, user, {
+        signal,
         onRetry: (n) => { setStatus(`伺服器忙碌，第 ${n} 次重試…`); $('#overlayText').textContent = `伺服器忙碌，自動重試中（第 ${n} 次）…`; },
+        onSwitch: (m) => { setStatus(`改用 ${m}…`); $('#overlayText').textContent = '目前的模型暫時不能用，已自動改用另一個…'; },
       });
       rememberForUndo();
+      rememberNames(aliases);
       $('#keyPoints').value = postProcess(r.key_points, aliases, form.restoreNames);
       $('#contact').value = postProcess(r.contact, aliases, form.restoreNames);
       updateCounts();
       saveDraft();
-      setStatus(`完成 ✓（${model}）`, 'ok');
+      setStatus(`完成 ✓（${lastModel}）`, 'ok');
+      track('genOk');
       touchedSteps.add(5);
       guideTo($('#outputCard'), { block: 'start' });
       renderStepper();
       autoFit = ['keyPoints', 'contact'].filter((f) => countText($(`#${f}`).value, f).over);
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) setModel('');
-      setStatus('產生失敗', 'err');
-      toast(friendlyError(e), 'error', 6000);
+      if (e instanceof ApiError && e.status === 404) { setModel(''); forgetModels(); }
+      if (isCancel(e)) { setStatus('已取消，原本的內容沒有變動'); } else {
+        setStatus('產生失敗', 'err');
+        toast(friendlyError(e), 'error', 6000);
+        trackFail('genFail', e);
+      }
     } finally {
       setBusy(false);
     }
@@ -969,8 +1211,9 @@
     const ct0 = $('#contact').value.trim();
     if (!kp0 && !ct0) { toast('先產生紀錄，才能改寫', 'error'); return; }
     if (!requireOnline() || !requireKey('不用金鑰：複製提示詞到 Gemini')) return;
+    if (!auto && (!(await confirmSingleNames(true)) || busy)) return;
     const form = readForm();
-    const aliases = buildAliases(form);
+    const aliases = outputAliases(form);
     const c = { ...form, target: effectiveTarget(form.target, form.actions) };
     const system = [...systemRules(c), '', '### 輸出格式', ...outputFormatLines('json')].join('\n');
     const shorten = kind === 'shorten';
@@ -987,9 +1230,11 @@
     setBusy(true, auto ? `超過學校字數上限，正在自動精簡「${field === 'keyPoints' ? fmt.kpLabel : fmt.ctLabel}」…` : `AI 正在${label}…`);
     setStatus(`${shorten ? '精簡' : '改寫'}中…`);
     try {
-      await ensureModel();
-      rememberForUndo();
+      const { signal } = cancelCtl;
+      await ensureModel(signal);
       if (shorten) {
+        rememberForUndo();
+        rememberNames(aliases);
         // 精簡一次還超過，就再精簡一次（最多兩次）
         let text = '';
         const margin = form.restoreNames ? nameMargin(aliases) : 0;
@@ -997,7 +1242,7 @@
         for (let i = 0; i < 3; i += 1) {
           const cur = { keyPoints: $('#keyPoints').value, contact: $('#contact').value };
           const u = shortenUser(field, deidentify(cur.keyPoints, aliases), deidentify(cur.contact, aliases), { margin, lastCount });
-          const r = await callGemini(system, u, { onRetry: (n) => setStatus(`伺服器忙碌，第 ${n} 次重試…`) });
+          const r = await callGemini(system, u, { signal, onRetry: (n) => setStatus(`伺服器忙碌，第 ${n} 次重試…`) });
           const raw = field === 'keyPoints' ? r.key_points : r.contact;
           text = postProcess(raw, aliases, form.restoreNames);
           $(`#${field}`).value = text;
@@ -1009,20 +1254,27 @@
         saveDraft();
         const c = countText(text, field);
         const who = field === 'keyPoints' ? fmt.kpLabel : fmt.ctLabel;
+        track('rewriteOk');
         setStatus(c.over ? `「${who}」已精簡，但仍${c.label}，請手動再刪一點`
           : `${auto ? '已自動' : '已'}把「${who}」精簡到 ${c.label} ✓ 不滿意可按復原`, c.over ? 'err' : 'ok');
         return;
       }
-      const r = await callGemini(system, user, { onRetry: (n) => setStatus(`伺服器忙碌，第 ${n} 次重試…`) });
+      const r = await callGemini(system, user, { signal, onRetry: (n) => setStatus(`伺服器忙碌，第 ${n} 次重試…`) });
+      rememberForUndo();
+      rememberNames(aliases);
       $('#keyPoints').value = postProcess(r.key_points, aliases, form.restoreNames);
       $('#contact').value = postProcess(r.contact, aliases, form.restoreNames);
       updateCounts();
       saveDraft();
       setStatus(`已改寫成「${REWRITE_LABEL[kind]}」✓ 不滿意可按復原`, 'ok');
+      track('rewriteOk');
     } catch (e) {
-      if (e instanceof ApiError && e.status === 404) setModel('');
-      setStatus('改寫失敗', 'err');
-      toast(friendlyError(e), 'error', 6000);
+      if (e instanceof ApiError && e.status === 404) { setModel(''); forgetModels(); }
+      if (isCancel(e)) { setStatus('已取消'); } else {
+        setStatus('改寫失敗', 'err');
+        toast(friendlyError(e), 'error', 6000);
+        trackFail('rewriteFail', e);
+      }
     } finally {
       setBusy(false);
     }
@@ -1047,13 +1299,15 @@
       $('#event').focus();
       return;
     }
-    const { system, user, aliases } = buildMessages(form, 'chat');
+    if (!(await confirmSingleNames())) return;
+    const { system, user, aliases } = buildMessages(readForm(), 'chat');
     lastChatAliases = aliases;
     const ok = await copyText(`${system}\n\n${user}`);
     if (!ok) {
       toast('複製失敗，請展開「查看實際送給 AI 的內容」手動複製', 'error', 5000);
       return;
     }
+    track('copyPrompt');
     $('#pasteBack').open = true;
     toast('已複製！到 Gemini 貼上送出，再把回覆貼回右邊的「貼回來」區。', '', 5000);
     guideTo($('#pasteBack'), { block: 'center' });
@@ -1068,9 +1322,10 @@
       toast(`找不到「${fmt.kpLabel}」或「${fmt.ctLabel}」標題，請確認貼上的內容。`, 'error', 5000);
       return;
     }
-    const aliases = lastChatAliases.length ? lastChatAliases : buildAliases(readForm());
+    const aliases = lastChatAliases.length ? lastChatAliases : outputAliases(readForm());
     const restore = readForm().restoreNames;
     rememberForUndo();
+    rememberNames(aliases);
     $('#keyPoints').value = postProcess(r.key_points, aliases, restore);
     $('#contact').value = postProcess(r.contact, aliases, restore);
     $('#pasteText').value = '';
@@ -1233,7 +1488,10 @@
       length: c.length, tone: c.tone,
     };
   }
-  const seatAliases = (k) => buildAliases({ studentName: rosterName(k), otherNames: '', event: batch.seats[k]?.note || '', handling: '', response: '' });
+  const seatAliases = (k, extraText = '') => {
+    const s = batch.seats[k] || {};
+    return buildAliases({ studentName: rosterName(k) || s.name || '', otherNames: (s.others || []).join(','), event: s.note || '', handling: '', response: '', extraText });
+  };
 
   const seatHasInput = (k) => {
     const s = batch.seats[k];
@@ -1261,6 +1519,7 @@
     const todo = selected.filter((k) => !(batch.results[k]?.keyPoints || batch.results[k]?.contact));
     if (!todo.length) { toast('這批都已經產生過了。要重寫某一位，請在結果卡片按「重寫」', 'error', 4500); return; }
     if (!requireOnline() || !requireKey('複製提示詞')) return;
+    if (!(await confirmBatchNames(todo)) || batchBusy) return;
 
     batchBusy = true;
     batchStop = false;
@@ -1271,7 +1530,7 @@
     let done = 0;
     let failed = 0;
     try {
-      const model = await ensureModel();
+      await ensureModel();
       let stopped = false;
       for (const k of todo) {
         if (batchStop) { stopped = true; break; }
@@ -1287,6 +1546,7 @@
             try {
               r = await callGemini(system, user, {
                 onRetry: (n) => setBatchProgress(done, todo.length, `${k} 號：伺服器忙碌，第 ${n} 次重試…`),
+                onSwitch: () => setBatchProgress(done, todo.length, `${k} 號：目前的模型暫時不能用，已自動改用另一個…`),
               });
               break;
             } catch (e) {
@@ -1308,6 +1568,7 @@
           if (stopped) break;
           const show = batch.common.nameMode !== 'code';
           batch.results[k] = { keyPoints: postProcess(r.key_points, aliases, show), contact: postProcess(r.contact, aliases, show) };
+          track('batchOk');
           // 超過學校字數上限就自動精簡（只有超過時才多花一次額度）
           for (const f of ['keyPoints', 'contact']) {
             if (countText(batch.results[k][f], f).over) {
@@ -1317,9 +1578,12 @@
           }
         } catch (e) {
           failed += 1;
-          batch.results[k] = { keyPoints: '', contact: '', error: friendlyError(e) };
+          trackFail('batchFail', e);
+          // 已經寫好、只是精簡失敗的，要保留寫好的內容
+          const got = batch.results[k];
+          if (!(got && got.keyPoints && got.contact)) batch.results[k] = { keyPoints: '', contact: '', error: friendlyError(e) };
           if (isFatal(e)) {
-            if (e.status === 404) setModel('');
+            if (e.status === 404) { setModel(''); forgetModels(); }
             toast(`已停止：${friendlyError(e)}`, 'error', 6000);
             break;
           }
@@ -1333,7 +1597,7 @@
       if (stopped) {
         setBatchProgress(done, todo.length, `已停止：完成 ${done - failed} 位，剩下的再按「開始批次產生」會接著做`);
       } else {
-        setBatchProgress(done, todo.length, failed ? `完成 ${done - failed} 位，${failed} 位失敗（可按「重寫」再試）` : `✓ 全部完成（${done} 位，${model}）`);
+        setBatchProgress(done, todo.length, failed ? `完成 ${done - failed} 位，${failed} 位失敗（可按「重寫」再試）` : `✓ 全部完成（${done} 位，${lastModel}）`);
         if (!failed) toast('批次產生完成 ✓');
       }
     } catch (e) {
@@ -1353,7 +1617,7 @@
     const r = batch.results[k];
     if (!batch.seats[k]) batch.seats[k] = { details: [], actions: [], note: '' };
     const c = seatCase(k);
-    const aliases = buildAliases({ studentName: rosterName(k), otherNames: '', event: [batch.seats[k]?.note || '', r.keyPoints, r.contact].join('\n'), handling: '', response: '' });
+    const aliases = seatAliases(k, [r.keyPoints, r.contact].join('\n'));
     const system = [...systemRules(c), '', '### 輸出格式', ...outputFormatLines('json')].join('\n');
     const show = batch.common.nameMode !== 'code';
     const margin = show ? nameMargin(aliases) : 0;
@@ -1370,6 +1634,8 @@
   async function batchShorten(k, field, btn) {
     if (batchBusy) return;
     if (!requireOnline() || !requireKey('複製提示詞')) return;
+    if (!batch.seats[k]) batch.seats[k] = { details: [], actions: [], note: '' };
+    if (!(await confirmBatchNames([k], true)) || batchBusy) return;
     const r = batch.results[k];
     batchBusy = true;
     btn.classList.add('loading');
@@ -1453,6 +1719,15 @@
     copyText(batch.results[k].keyPoints).then((ok) => toast(ok ? `已複製 ${seatLabel(k)} 的「${fmt.kpLabel}」，貼上後再按「${fmt.ctLabel}」旁的複製` : '複製失敗', ok ? '' : 'error', 4000));
   }
 
+  // 把紀錄放進清單：link 是上次存的編號；同一位學生、同一天就更新原本那筆，不重複計次
+  const sameCase = (rec, form) => !!rec && ((rec.form && rec.form.studentName) || '') === (form.studentName || '') && recDate(rec) === form.date;
+  function upsertRecord(list, link, rec) {
+    const i = link ? list.findIndex((r) => r.id === link) : -1;
+    if (i < 0 || !sameCase(list[i], rec.form)) { list.unshift(rec); return { id: rec.id, updated: false }; }
+    list[i] = { ...rec, id: list[i].id, savedAt: list[i].savedAt, updatedAt: new Date().toISOString() };
+    return { id: list[i].id, updated: true };
+  }
+
   function seatRecord(k) {
     const c = seatCase(k);
     const r = batch.results[k];
@@ -1467,6 +1742,7 @@
       },
       keyPoints: r.keyPoints,
       contact: r.contact,
+      names: realNames(seatAliases(k, `${r.keyPoints}\n${r.contact}`)),
     };
   }
 
@@ -1489,10 +1765,12 @@
       if (!r.keyPoints && !r.contact) { toast('這位的結果是空的', 'error'); return; }
       if (!batch.seats[k]) batch.seats[k] = { details: [], actions: [], note: '' };
       const list = loadHistory();
-      list.unshift(seatRecord(k));
-      saveHistory(list);
+      const res = upsertRecord(list, batch.seats[k].recordId, seatRecord(k));
+      if (!saveHistory(list)) return;
+      batch.seats[k].recordId = res.id;
+      saveBatchSoon();
       renderHistoryCount();
-      toast(`已把 ${k} 號存入紀錄本 💾`);
+      toast(res.updated ? `已更新紀錄本裡 ${k} 號的同一筆 💾` : `已把 ${k} 號存入紀錄本 💾`);
     } else if (btn.dataset.bact === 'redo') {
       delete batch.results[k];
       if (!batch.seats[k]) batch.seats[k] = { details: [], actions: [], note: '' };
@@ -1509,13 +1787,16 @@
     const keys = seatKeys(batch.results).filter((k) => batch.results[k].keyPoints || batch.results[k].contact);
     if (!keys.length) { toast('還沒有可以儲存的結果', 'error'); return; }
     const list = loadHistory();
-    keys.forEach((k) => {
+    const saved = keys.map((k) => {
       if (!batch.seats[k]) batch.seats[k] = { details: [], actions: [], note: '' };
-      list.unshift(seatRecord(k));
+      return { k, ...upsertRecord(list, batch.seats[k].recordId, seatRecord(k)) };
     });
-    saveHistory(list);
+    if (!saveHistory(list)) return;
+    saved.forEach(({ k, id }) => { batch.seats[k].recordId = id; });
+    saveBatchSoon();
     renderHistoryCount();
-    toast(`已把 ${keys.length} 位存入紀錄本 💾${backupNudge()}`, '', backupNeeded() ? 4500 : 2600);
+    const updated = saved.filter((x) => x.updated).length;
+    toast(`已把 ${keys.length} 位存入紀錄本 💾${updated ? `（其中 ${updated} 位是更新原本那筆）` : ''}${backupNudge()}`, '', backupNeeded() ? 4500 : 2600);
   }
 
   function batchReset() {
@@ -1535,6 +1816,7 @@
     readBatchCommon();
     const selected = seatKeys(batch.seats).filter(seatHasInput);
     if (!selected.length) { toast('先點選座號並勾選狀況', 'error'); return; }
+    if (!(await confirmBatchNames(selected))) return;
     const c0 = seatCase(selected[0]);
     const system = systemRules({ ...c0, target: batch.common.target });
     system.push(
@@ -1552,6 +1834,7 @@
     });
     const ok = await copyText(`${system.join('\n')}\n\n${blocks.join('\n\n')}`);
     if (!ok) { toast('複製失敗，請再試一次', 'error'); return; }
+    track('copyPrompt');
     $('#batchPasteBack').open = true;
     toast('已複製批次提示詞！貼到 Gemini，再把回覆貼回下方「依座號拆開」。', '', 5000);
     window.open('https://gemini.google.com/app', '_blank', 'noopener');
@@ -1567,7 +1850,7 @@
       const r = parsePlain(parts[i + 1]);
       if (!r.key_points && !r.contact) continue;
       const show = batch.common.nameMode !== 'code';
-      const aliases = buildAliases({ studentName: rosterName(k), otherNames: '', event: parts[i + 1], handling: '', response: '' });
+      const aliases = seatAliases(k, parts[i + 1]);
       batch.results[k] = { keyPoints: postProcess(r.key_points, aliases, show), contact: postProcess(r.contact, aliases, show) };
       if (!batch.seats[k]) batch.seats[k] = { details: [], actions: [], note: '' };
       n += 1;
@@ -1581,16 +1864,25 @@
   }
 
   // ---------- 紀錄本 ----------
+  let recordId = ''; // 目前這份結果在紀錄本裡的編號
   function saveRecord() {
     const keyPoints = $('#keyPoints').value.trim();
     const contact = $('#contact').value.trim();
     if (!keyPoints && !contact) { toast('結果是空的，先產生紀錄吧', 'error'); return; }
     const list = loadHistory();
-    list.unshift({ id: uid(), savedAt: new Date().toISOString(), form: readForm(), keyPoints, contact });
-    saveHistory(list);
+    const form = readForm();
+    const prev = list.find((r) => r.id === recordId);
+    let link = recordId;
+    // 同一位學生同一天、但事件已經改寫過：可能是另一件事，問清楚再決定，避免蓋掉前一筆
+    if (sameCase(prev, form) && ['event', 'handling', 'response'].some((f) => ((prev.form || {})[f] || '') !== form[f])
+      && !confirm('這位學生這一天剛才已經存過一筆，而事件內容有修改。\n\n按「確定」＝更新原本那一筆\n按「取消」＝另外存成新的一筆')) link = '';
+    const res = upsertRecord(list, link, { id: uid(), savedAt: new Date().toISOString(), form, keyPoints, contact, names: outNames });
+    if (!saveHistory(list)) return;
+    recordId = res.id;
+    saveDraft();
     renderHistoryCount();
     refreshFollowup();
-    toast(`已存入紀錄本 💾${backupNudge()}`, '', backupNeeded() ? 4500 : 2600);
+    toast(`${res.updated ? '已更新紀錄本裡的同一筆' : '已存入紀錄本'} 💾${backupNudge()}`, '', backupNeeded() ? 4500 : 2600);
   }
 
   function renderHistoryCount() {
@@ -1709,6 +2001,8 @@
       fillForm(rec.form);
       $('#keyPoints').value = rec.keyPoints;
       $('#contact').value = rec.contact;
+      recordId = rec.id;
+      outNames = [...new Set(namesOfRecord(rec).flatMap(splitNames))];
       updateCounts();
       saveDraft();
       $('#historyDialog').close();
@@ -1718,7 +2012,7 @@
       copyText(`${fmt.kpLabel}：${rec.keyPoints}\n\n${fmt.ctLabel}：${rec.contact}`).then((ok) => toast(ok ? '已複製' : '複製失敗', ok ? '' : 'error'));
     } else if (btn.dataset.act === 'delete') {
       if (!confirm('確定刪除這筆紀錄？')) return;
-      saveHistory(list.filter((r) => r.id !== id));
+      if (!saveHistory(list.filter((r) => r.id !== id))) return;
       renderHistory();
       renderHistoryCount();
     }
@@ -1899,7 +2193,7 @@
   const getLastBackup = () => store.get(dataArea(), KEYS.lastBackup) || '';
   const unbackedCount = () => {
     const last = getLastBackup();
-    return loadHistory().filter((r) => !last || (r.savedAt || '') > last).length;
+    return loadHistory().filter((r) => !last || (r.updatedAt || r.savedAt || '') > last).length;
   };
   // 新增 5 筆以上沒備份，或距上次備份超過 14 天且有新紀錄，就提醒
   function backupNeeded() {
@@ -1956,7 +2250,7 @@
     const ids = new Set(list.map((r) => r.id));
     const fresh = data.records.filter((r) => r && r.id && (r.keyPoints || r.contact) && !ids.has(r.id));
     const merged = [...list, ...fresh].sort((a, b) => String(b.savedAt || '').localeCompare(String(a.savedAt || '')));
-    saveHistory(merged);
+    if (!saveHistory(merged)) return;
     let rosterMsg = '';
     const incoming = data.roster && typeof data.roster === 'object' ? data.roster : {};
     if (Object.keys(incoming).length) {
@@ -1999,12 +2293,13 @@
   function saveRosterFromDialog() {
     const { map, bad } = parseRoster($('#rosterText').value);
     if (bad.length && !confirm(`有 ${bad.length} 行看不懂，會被略過。仍要儲存嗎？`)) return;
-    saveRoster(map);
+    const ok = saveRoster(map);
     renderRosterList();
     renderSeatGrid();
     renderSeatEditor();
     renderBatchResults();
     $('#rosterDialog').close();
+    if (!ok) { toast('⚠️ 名冊沒有存進瀏覽器（空間已滿或不允許儲存），關閉分頁後會不見', 'error', 7000); return; }
     toast(Object.keys(map).length ? `已儲存 ${Object.keys(map).length} 位學生的名冊（只存在這台電腦）` : '已清空名冊');
   }
 
@@ -2064,6 +2359,7 @@
     setSettingsStatus(getApiKey() ? `目前已設定金鑰${cur ? `，模型：${cur}` : ''}` : '');
     fillFormatInputs();
     $('#publicMode').checked = isPublicMode();
+    $('#statsOn').checked = statsOn();
     $('#rememberKey').disabled = isPublicMode();
     $('#settingsDialog').showModal();
     if (!getApiKey()) $('#apiKey').focus();
@@ -2120,6 +2416,121 @@
     $('#publicBanner').hidden = !isPublicMode();
   }
 
+  // ---------- 匿名使用統計 ----------
+  // 只送「次數、錯誤代碼、裝置類型、來源類型、版本」；不送姓名、輔導內容、金鑰、學校，也沒有可以辨識個人的編號
+  const STATS_URL = location.hostname === 'cagoooo.github.io'
+    ? 'https://asia-east1-akai-e693f.cloudfunctions.net/recordByokUsage'
+    : (window.__crhStatsUrl || ''); // 本機開發不送，自動測試才指定
+  function statsOn() { return store.get('localStorage', KEYS.noStats) !== '1'; }
+  let pending = { counts: {}, codes: {} };
+  let statsTimer = 0;
+  function track(name, n = 1) {
+    if (!STATS_URL || !statsOn()) return;
+    pending.counts[name] = (pending.counts[name] || 0) + n;
+    if (!statsTimer) statsTimer = setTimeout(flushStats, 4000);
+  }
+  function errorCode(e) {
+    if (e instanceof ApiError) return e.daily ? '429:DAILY' : `${e.status}${e.reason ? `:${e.reason}` : ''}`;
+    if (e instanceof FlowError) return e.kind;
+    return e && e.name === 'TypeError' ? 'network' : 'other';
+  }
+  // 今天失敗 3 次以上、還沒成功過，就算「卡住的老師」（每台每天最多算一次）
+  function trackFail(name, e) {
+    if (isCancel(e) || !STATS_URL || !statsOn()) return;
+    const code = errorCode(e);
+    pending.codes[code] = (pending.codes[code] || 0) + 1;
+    track(name);
+    const day = readDay();
+    day.fail += 1;
+    if (day.fail >= 3 && !day.ok && !day.stuck) { day.stuck = true; track('stuck'); }
+    store.set('localStorage', KEYS.lastOpen, JSON.stringify(day));
+  }
+  function readDay() {
+    const d = readJson(KEYS.lastOpen, {});
+    return d.date === todayStr() ? d : { date: todayStr(), fail: 0, ok: false, stuck: false };
+  }
+  const deviceType = () => (/iPad|Tablet/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) || (/Android/i.test(navigator.userAgent) && !/Mobile/i.test(navigator.userAgent)) ? 'tablet'
+    : /Mobi|iPhone|Android/i.test(navigator.userAgent) ? 'mobile' : 'desktop');
+  function sourceType() {
+    if (inApp) return inApp;
+    let h = '';
+    try { h = new URL(document.referrer).hostname; } catch { return 'direct'; }
+    if (h === location.hostname) return 'akai';
+    if (/threads\.(net|com)$/.test(h)) return 'threads';
+    if (/facebook\.com$/.test(h)) return 'facebook';
+    if (/instagram\.com$/.test(h)) return 'instagram';
+    if (/line\.me$/.test(h)) return 'line';
+    if (/(^|\.)google\./.test(h)) return 'google';
+    if (/\.edu\.tw$/.test(h)) return 'school';
+    return 'other';
+  }
+  function flushStats() {
+    clearTimeout(statsTimer);
+    statsTimer = 0;
+    const { counts, codes } = pending;
+    pending = { counts: {}, codes: {} };
+    if (!Object.keys(counts).length || !statsOn()) return;
+    if (['genOk', 'batchOk', 'rewriteOk'].some((k) => counts[k])) {
+      const day = readDay();
+      if (!day.ok) { day.ok = true; store.set('localStorage', KEYS.lastOpen, JSON.stringify(day)); }
+    }
+    const version = (document.querySelector('script[src*="app.js"]')?.src.match(/v=([\d.-]+)/) || [])[1] || '';
+    const body = JSON.stringify({ tool: 'counseling', version, device: deviceType(), source: sourceType(), counts, codes });
+    // 回報失敗就算了，不重送、不影響老師使用
+    try {
+      if (!(navigator.sendBeacon && navigator.sendBeacon(STATS_URL, body))) fetch(STATS_URL, { method: 'POST', body, keepalive: true }).catch(() => {});
+    } catch { /* 忽略 */ }
+  }
+  let scriptErrors = 0;
+  // 程式自己壞掉時只回報「錯誤種類＋第幾行」，不回報訊息文字（訊息可能夾帶內容）
+  function onScriptError(kind, file, line) {
+    scriptErrors += 1;
+    if (scriptErrors > 3 || !STATS_URL || !statsOn()) return;
+    const type = /^(TypeError|ReferenceError|RangeError|SyntaxError|QuotaExceededError|InvalidStateError|NotAllowedError)$/.test(kind) ? kind : 'Error';
+    pending.codes[`js:${type}:${file}:${Number(line) || 0}`] = 1;
+    track('jsError');
+  }
+  function startStats() {
+    window.addEventListener('error', (e) => {
+      const m = String(e.filename || '').match(/\/(app|sw-register)\.js/);
+      if (m) onScriptError(e.error && e.error.name, m[1], e.lineno); // 擴充功能或 App 注入的腳本不算
+    });
+    window.addEventListener('unhandledrejection', (e) => {
+      const m = String((e.reason && e.reason.stack) || '').match(/\/(app|sw-register)\.js[^:]*:(\d+)/);
+      if (m) onScriptError(e.reason.name, m[1], m[2]);
+    });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushStats(); });
+    if (!STATS_URL || !statsOn()) return;
+    const seen = readJson(KEYS.lastOpen, null);
+    if (!seen) track('firstOpen');
+    if (!seen || seen.date !== todayStr()) {
+      track('dayOpen');
+      store.set('localStorage', KEYS.lastOpen, JSON.stringify(readDay()));
+    }
+    track('open');
+  }
+
+  // ---------- App 內建瀏覽器（Threads、LINE、臉書…） ----------
+  // 內建瀏覽器和平常的瀏覽器各存各的，紀錄會「找不到」；本站不需登入，所以只提醒、不自動跳走
+  const IN_APP = [['threads', /Barcelona/i], ['instagram', /Instagram/i], ['facebook', /FBAN|FBAV|FB_IAB|Messenger/i], ['line', /\bLine\//i], ['other', /MicroMessenger|KAKAOTALK/i]];
+  const inApp = (IN_APP.find(([, rx]) => rx.test(navigator.userAgent)) || [''])[0];
+  function renderInApp() {
+    let closed = false;
+    try { closed = sessionStorage.getItem('crh.inAppClosed') === '1'; } catch { /* 忽略 */ }
+    const box = $('#inAppBanner');
+    box.hidden = !inApp || closed;
+    if (box.hidden) return;
+    const n = loadHistory().length;
+    $('#inAppData').textContent = n ? `這裡已經存了 ${n} 筆紀錄，換過去之前請先到紀錄本「備份成檔案」，再到新的瀏覽器還原。` : '';
+    const url = location.origin + location.pathname;
+    const open = $('#inAppOpen');
+    if (inApp === 'line') open.href = `${url}?openExternalBrowser=1`;
+    else if (/Android/i.test(navigator.userAgent)) open.href = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(url)};end`;
+    else open.hidden = true; // iPhone 沒有可靠的方法直接叫出 Safari，只給步驟
+    $('#inAppCopy').onclick = async () => toast((await copyText(url)) ? '已複製網址，貼到 Chrome 或 Safari 開啟 ✓' : '複製失敗，請改用右上角「⋯」選單', '', 4500);
+    $('#inAppClose').onclick = () => { box.hidden = true; try { sessionStorage.setItem('crh.inAppClosed', '1'); } catch { /* 忽略 */ } syncStickyHeights(); };
+  }
+
   // ---------- 新手上路 ----------
   function openHelp() {
     store.set('localStorage', KEYS.onboarded, '1'); // 看過一次就不再自動跳出
@@ -2141,7 +2552,9 @@
     try {
       const models = await loadModelsInto(key);
       if (!models.length) { setSettingsStatus('金鑰可用，但找不到能產生文字的 Gemini 模型。', 'err'); return; }
+      if (key !== getApiKey()) store.del('localStorage', KEYS.badModels); // 換金鑰就重新計算
       setApiKey(key, $('#rememberKey').checked);
+      track('keyOk');
       setModel($('#modelSelect').value);
       renderKeyDot();
       setSettingsStatus(`✓ 金鑰可用，已儲存（模型：${getModel()}）`, 'ok');
@@ -2149,6 +2562,7 @@
       setTimeout(() => $('#settingsDialog').close(), 700);
     } catch (e) {
       setSettingsStatus(friendlyError(e), 'err');
+      trackFail('keyFail', e);
     } finally {
       btn.disabled = false;
     }
@@ -2245,6 +2659,8 @@
   function clearAll() {
     if (!confirm('確定清空所有填寫內容與結果？（紀錄本不受影響）')) return;
     fillForm({ date: todayStr() });
+    outNames = [];
+    recordId = '';
     $('#keyPoints').value = '';
     $('#contact').value = '';
     undoStack = null;
@@ -2424,6 +2840,7 @@
     $('#btnClearKey').addEventListener('click', () => {
       setApiKey('');
       setModel('');
+      forgetModels();
       $('#apiKey').value = '';
       $('#modelSelect').innerHTML = '<option value="">（儲存金鑰後自動抓取）</option>';
       renderKeyDot();
@@ -2514,6 +2931,14 @@
       toast('已關閉公用電腦模式');
     });
 
+    // 取消產生、匿名統計開關
+    $('#btnCancelAi').addEventListener('click', () => { if (cancelCtl) cancelCtl.abort(); });
+    $('#statsOn').addEventListener('change', (e) => {
+      if (e.target.checked) store.del('localStorage', KEYS.noStats);
+      else { store.set('localStorage', KEYS.noStats, '1'); pending = { counts: {}, codes: {} }; }
+      toast(e.target.checked ? '已開啟匿名統計，謝謝你幫忙改良 🙏' : '已關閉匿名統計，不會再送出任何次數');
+    });
+
     // 新手上路
     $('#btnHelp').addEventListener('click', openHelp);
     $$('.footer-link[data-footer]').forEach((b) => b.addEventListener('click', () => $(`#${b.dataset.footer}`).click()));
@@ -2539,7 +2964,7 @@
     $('#btnClearHistory').addEventListener('click', () => {
       if (!loadHistory().length) return;
       if (!confirm('確定清除紀錄本裡的所有紀錄？這個動作無法復原，建議先匯出。')) return;
-      saveHistory([]);
+      if (!saveHistory([])) return;
       renderHistory();
       renderHistoryCount();
     });
@@ -2577,7 +3002,9 @@
 
   // ---------- 啟動 ----------
   renderStatic();
+  startStats();
   renderPublicBanner();
+  renderInApp();
   renderOnline();
   if (!loadDraft()) fillForm({ date: todayStr() });
   if (!$('#date').value) $('#date').value = todayStr();

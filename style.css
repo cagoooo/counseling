@@ -298,11 +298,12 @@ input:focus, select:focus, textarea:focus {
 /* ===== 結果：載入遮罩與改寫 ===== */
 .output { position: relative; }
 .overlay {
-  position: absolute; inset: 0; z-index: 3; display: none; place-items: center;
+  position: absolute; inset: 0; z-index: 3; display: none; place-items: start center;
   background: rgba(255, 253, 249, .78); border-radius: var(--radius); backdrop-filter: blur(2px);
 }
 .output.busy .overlay { display: grid; }
-.overlay-inner { display: flex; align-items: center; gap: 12px; font-weight: 700; color: var(--primary); padding: 14px 20px; background: #fff; border-radius: 12px; box-shadow: var(--shadow); }
+/* 跟著畫面走：手機上結果卡片比螢幕長，置中會讓「取消」掉到畫面外 */
+.overlay-inner { position: sticky; top: calc(var(--topbar-h) + var(--stepper-h) + 24px); margin: 84px 12px; display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 12px; font-weight: 700; color: var(--primary); padding: 14px 20px; background: #fff; border-radius: 12px; box-shadow: var(--shadow); }
 .spinner { width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--primary-soft); border-top-color: var(--primary); animation: spin .8s linear infinite; }
 .rewrite-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: -4px 0 14px; padding: 10px 12px; background: #faf6ef; border-radius: 10px; }
 .rewrite-label { font-size: var(--fs-sm); color: var(--muted); margin-right: 2px; }
@@ -767,3 +768,20 @@ a.footer-link { text-decoration: none; display: inline-flex; align-items: center
   .stats-period { max-width: none; }
   .bar-list li { grid-template-columns: minmax(4.5em, 6.5em) minmax(0, 1fr) auto; gap: 8px; }
 }
+
+/* ===== App 內建瀏覽器提醒、疑似姓名確認、匿名統計說明 ===== */
+.inapp-banner {
+  max-width: 1600px; margin: 12px auto 0; padding: 12px clamp(16px, 3vw, 40px);
+  background: #eef5fb; border-top: 1px solid #c9dcee; border-bottom: 1px solid #c9dcee;
+  color: #234a6b; font-size: var(--fs-sm);
+}
+.inapp-banner p { margin: 0 0 6px; }
+.inapp-actions { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
+.inapp-actions a.btn { text-decoration: none; }
+.inapp-actions .link-btn { color: #234a6b; }
+.name-rows { list-style: none; margin: 14px 0; padding: 0; display: grid; gap: 8px; }
+.name-rows li { display: flex; flex-wrap: wrap; gap: 8px 14px; align-items: center; justify-content: space-between; padding: 10px 14px; background: var(--field); border: 1px solid var(--line); border-radius: 12px; }
+.name-rows strong { font-size: var(--fs-md); }
+.name-rows small { color: var(--muted); font-weight: 600; }
+.name-rows select { width: auto; min-width: 150px; }
+.stats-privacy { margin: 8px 0 0; padding-left: 1.3em; font-size: var(--fs-sm); color: var(--muted); display: grid; gap: 4px; }

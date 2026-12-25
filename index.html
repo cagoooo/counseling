@@ -15,8 +15,8 @@
   <meta property="og:url" content="https://cagoooo.github.io/counseling/">
   <meta property="og:title" content="輔導紀錄小幫手｜口語描述變正式輔導紀錄">
   <meta property="og:description" content="口語描述或點選標籤，整理成「輔導內容重點＋聯繫內容」，一鍵複製到校務系統。姓名自動換代號，期末可用座號批次補登。">
-  <meta property="og:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.11.17-1">
-  <meta property="og:image:secure_url" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.11.17-1">
+  <meta property="og:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-1">
+  <meta property="og:image:secure_url" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-1">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -24,7 +24,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="輔導紀錄小幫手｜口語描述變正式輔導紀錄">
   <meta name="twitter:description" content="口語描述或點選標籤，整理成正式輔導紀錄，一鍵複製到校務系統。">
-  <meta name="twitter:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.11.17-1">
+  <meta name="twitter:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-1">
 
   <!-- 網站圖示與 PWA -->
   <link rel="icon" href="favicon.ico" sizes="any">
@@ -33,8 +33,8 @@
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="apple-mobile-web-app-title" content="輔導紀錄">
 
-  <link rel="stylesheet" href="style.css?v=2026.11.17-1">
-  <script src="sw-register.js?v=2026.11.17-1" defer></script>
+  <link rel="stylesheet" href="style.css?v=2026.12.25-1">
+  <script src="sw-register.js?v=2026.12.25-1" defer></script>
 </head>
 <body>
   <header class="topbar no-print">
@@ -58,6 +58,16 @@
 
   <div class="offline-banner no-print" id="offlineBanner" role="status" aria-live="polite" hidden>
     📡 <strong>目前沒有網路</strong>：AI 暫時不能產生。可以先繼續填寫，草稿會自動保存，網路恢復後再按「產生」就好。
+  </div>
+
+  <div class="inapp-banner no-print" id="inAppBanner" role="status" hidden>
+    <p>📱 你正在 App 的<strong>內建瀏覽器</strong>裡（Threads、LINE、臉書…）。在這裡存的紀錄，之後用 Chrome 或 Safari 打開會<strong>看不到</strong>，語音輸入和下載備份也可能不能用。<span id="inAppData"></span></p>
+    <p class="inapp-how">建議點右上或右下角「⋯」→「用瀏覽器開啟」，或：</p>
+    <div class="inapp-actions">
+      <a class="btn small primary" id="inAppOpen" rel="noopener">用瀏覽器開啟</a>
+      <button type="button" class="btn small" id="inAppCopy">複製網址</button>
+      <button type="button" class="link-btn" id="inAppClose">先在這裡用</button>
+    </div>
   </div>
 
   <div class="mode-tabs no-print" role="tablist" aria-label="模式">
@@ -84,7 +94,7 @@
           <button type="button" data-step="6"><span class="dot">6</span><span class="lbl">結果</span></button>
         </nav>
 
-        <p class="privacy-note">🔒 送給 AI 前，學生姓名會自動換成「甲生、乙生」代號，電話與身分證字號也會遮蔽；AI 寫好後再在你的電腦上換回真實姓名（可在步驟 5 改成全部用代號）。</p>
+        <p class="privacy-note">🔒 送給 AI 前，學生姓名會自動換成「甲生、乙生」代號，電話與身分證字號也會遮蔽；AI 寫好後再在你的電腦上換回真實姓名（可在步驟 5 改成全部用代號）。送出前也會找出還沒換代號的疑似姓名請你確認；暱稱（如「阿明」）不一定找得到，請填在「其他相關人物」。</p>
 
         <h3 class="step-head first" id="step1"><span class="step-no">1</span>學生資料</h3>
         <div class="grid-3">
@@ -231,7 +241,7 @@
       </section>
 
       <section class="card output" id="outputCard" aria-labelledby="outputTitle">
-        <div class="overlay" aria-hidden="true"><div class="overlay-inner"><span class="spinner"></span><span id="overlayText">AI 正在撰寫紀錄…</span></div></div>
+        <div class="overlay"><div class="overlay-inner"><span class="spinner" aria-hidden="true"></span><span id="overlayText">AI 正在撰寫紀錄…</span><button type="button" class="btn small" id="btnCancelAi">取消</button></div></div>
         <div class="card-head">
           <h2 id="outputTitle"><span class="step">2</span>輔導紀錄結果</h2>
           <span class="status" id="status" role="status"></span>
@@ -434,7 +444,7 @@
         </div>
       </div>
       <ul class="footer-points">
-        <li><span class="fp-icon" aria-hidden="true">🔒</span><div><strong>隱私優先</strong><small>姓名自動換代號，輔導資料只存在你的瀏覽器</small></div></li>
+        <li><span class="fp-icon" aria-hidden="true">🔒</span><div><strong>隱私優先</strong><small>姓名自動換代號，輔導資料只存在你的瀏覽器；只統計匿名次數，可在設定關閉</small></div></li>
         <li><span class="fp-icon" aria-hidden="true">🤖</span><div><strong>AI 協助撰寫</strong><small>由 Google Gemini 整理，登錄前請老師確認事實</small></div></li>
         <li><span class="fp-icon" aria-hidden="true">💾</span><div><strong>記得備份</strong><small>到紀錄本「備份成檔案」，換電腦也不怕</small></div></li>
       </ul>
@@ -521,7 +531,34 @@
         <input type="checkbox" id="publicMode">
         <span>這是辦公室或電腦教室的<strong>共用電腦</strong>：關閉分頁後，自動清除草稿、批次、紀錄本與名冊，金鑰也不會記住。</span>
       </label>
+
+      <h3 class="dialog-section" id="statsSection">📊 匿名使用統計</h3>
+      <label class="check">
+        <input type="checkbox" id="statsOn">
+        <span>送出匿名次數，幫忙找出哪裡容易卡住（隨時可以關閉）</span>
+      </label>
+      <ul class="stats-privacy">
+        <li><strong>會送出</strong>：開啟、產生成功或失敗的次數、錯誤代碼、程式出錯在第幾行、手機或電腦、從哪一類網站來、網站版本。</li>
+        <li><strong>不會送出</strong>：學生姓名、輔導內容、名冊、紀錄本、API 金鑰、你的帳號與學校，也沒有可以認出是誰的編號。</li>
+        <li>次數存在阿凱老師教育科技創新專區的後台（Google 主機），和一般網站一樣，主機會有短期的連線紀錄。</li>
+      </ul>
     </form>
+  </dialog>
+
+  <!-- 送出前確認疑似姓名 -->
+  <dialog id="nameDialog" class="modal" aria-labelledby="nameTitle">
+    <div class="modal-inner">
+      <div class="modal-head">
+        <h2 id="nameTitle">🔒 這些看起來像姓名</h2>
+        <button type="button" class="icon-btn" data-close aria-label="關閉">✕</button>
+      </div>
+      <p>還沒有換成代號，直接送出的話 Google 會看到。請選他是誰，選好會自動換成「甲生、乙生」；不是姓名就選「不是姓名」。</p>
+      <ul class="name-rows" id="nameRows"></ul>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>返回修改</button>
+        <button type="button" class="btn primary" id="btnNameOk">確認並繼續</button>
+      </div>
+    </div>
   </dialog>
 
   <!-- 紀錄本 -->
@@ -604,6 +641,7 @@
         <li><strong>學校格式</strong>：在「⚙️ 設定」改成你們學校的欄位名稱與字數上限。</li>
         <li><strong>記得備份</strong>：紀錄只存在這個瀏覽器，請定期到紀錄本「備份成檔案」。</li>
         <li><strong>共用電腦</strong>：在「⚙️ 設定」開啟「公用電腦模式」，關閉分頁就自動清除。</li>
+        <li><strong>隱私與統計</strong>：輔導內容、姓名與金鑰都不會傳給我們。網站只記匿名次數（例如成功或失敗幾次、錯誤代碼），方便改良；不想送可以在「⚙️ 設定」最下面關閉。</li>
         <li><strong>給建議</strong>：右下角的「給建議」按鈕會開啟阿凱老師的許願池，歡迎留下使用心得或想要的新功能。</li>
       </ul>
       <div class="modal-actions">
@@ -654,6 +692,6 @@
   <div id="printArea" class="print-only"></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=2026.11.17-1"></script>
+  <script src="app.js?v=2026.12.25-1"></script>
 </body>
 </html>

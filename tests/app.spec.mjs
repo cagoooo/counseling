@@ -827,3 +827,308 @@ test('批次：產生途中斷線會等網路恢復後自動繼續', async ({ pa
   await expect(page.locator('#batchProgressText')).toContainText('全部完成', { timeout: 15000 });
   await expect(page.locator('.batch-card[data-seat="2"] [data-field="contact"]')).not.toHaveValue('');
 });
+
+// ---------------------------------------------------------------------------
+// 姓名外洩防護、儲存、換模型、取消、匿名統計（2026-12-25）
+const priorRecord = { id: 'p1', savedAt: '2026-12-01T00:00:00Z', form: { studentName: '王小明', otherNames: '李大同', date: '2026-12-01', method: '個別晤談' }, keyPoints: '王小明與李大同衝突。', contact: '王小明向李大同道歉。' };
+
+test('追蹤輔導後改寫：前次紀錄的同學真名不會送出，重新整理後也一樣', async ({ page }) => {
+  const calls = await mockGemini(page);
+  await ready(page, { storage: { 'crh.history': [priorRecord] } });
+  await page.goto('/');
+  await page.fill('#studentName', '王小明');
+  await page.check('#followupOn');
+  await page.fill('#event', '今天又吵架');
+  await generate(page);
+  await expect(page.locator('#keyPoints')).toHaveValue('王小明與李大同發生衝突。');
+  await page.click('[data-rewrite="gentle"]');
+  await expect(page.locator('#status')).toContainText('已改寫');
+  // 取消勾選追蹤、重新整理之後，畫面上仍有李大同，改寫一樣要遮
+  await page.uncheck('#followupOn');
+  await page.reload();
+  await page.click('[data-rewrite="gentle"]');
+  await expect(page.locator('#status')).toContainText('已改寫');
+  expect(calls).toHaveLength(3);
+  for (const c of calls) expect(c.user).not.toMatch(/李大同|大同|王小明/);
+  await expect(page.locator('#keyPoints')).toHaveValue('王小明與李大同發生衝突。');
+});
+
+test('沒填姓名直接寫在經過裡：送出前先問，確認後換成代號', async ({ page }) => {
+  const calls = await mockGemini(page);
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#event', '下課時張志豪推了黃雅婷一把');
+  await page.click('#btnGenerate');
+  await expect(page.locator('#nameDialog')).toBeVisible();
+  await expect(page.locator('#nameRows li')).toHaveCount(2);
+  expect(calls).toHaveLength(0);
+  await page.click('#nameDialog [data-close] >> nth=1'); // 返回修改：什麼都不送
+  await expect(page.locator('#nameDialog')).toBeHidden();
+  expect(calls).toHaveLength(0);
+  await page.click('#btnGenerate');
+  await page.click('#btnNameOk');
+  await expect(page.locator('#status')).toContainText('完成');
+  expect(calls[0].user).toContain('甲生推了乙生一把');
+  await expect(page.locator('#studentName')).toHaveValue('張志豪');
+  await expect(page.locator('#otherNames')).toHaveValue('黃雅婷');
+  await expect(page.locator('#keyPoints')).toHaveValue('張志豪與黃雅婷發生衝突。');
+});
+
+test('選「不是姓名」就照原文送出，之後不再問；一般敘述與內建範例不會誤問', async ({ page }) => {
+  const calls = await mockGemini(page);
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#event', '同學陪江玉珊瑚去看展');
+  await page.fill('#event', '下課時張志豪在操場');
+  await page.click('#btnGenerate');
+  await page.selectOption('#nameRows select', 'none');
+  await page.click('#btnNameOk');
+  await expect(page.locator('#status')).toContainText('完成');
+  await page.click('#btnRegenerate');
+  await expect.poll(() => calls.length).toBe(2);
+  page.on('dialog', (d) => d.accept());
+  for (let i = 0; i < 6; i += 1) {
+    await page.click(`#templates .tpl >> nth=${i}`);
+    await page.click('#btnGenerate');
+    await expect.poll(() => calls.length).toBe(3 + i);
+    await expect(page.locator('#btnGenerate')).toBeEnabled();
+  }
+});
+
+test('四個字的姓名只寫後兩個字也會遮', async ({ page }) => {
+  const calls = await mockGemini(page);
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#studentName', '歐陽小安');
+  await page.fill('#event', '小安今天遲到');
+  await generate(page);
+  expect(calls[0].user).toContain('甲生今天遲到');
+  expect(calls[0].user).not.toContain('小安');
+});
+
+test('批次：補充說明裡的姓名會先問，確認後換代號', async ({ page }) => {
+  const calls = await mockGemini(page);
+  await ready(page);
+  await page.goto('/');
+  await page.click('#tabBatch');
+  await page.click('.seat[data-seat="5"]');
+  await page.fill('#bNote', '張志豪和黃雅婷搶球');
+  await page.click('#btnBatchGenerate');
+  await expect(page.locator('#nameRows li')).toHaveCount(2);
+  await page.click('#btnNameOk');
+  await expect(page.locator('#batchProgressText')).toContainText('全部完成');
+  expect(calls[0].user).toContain('甲生和乙生搶球');
+  await expect(page.locator('.batch-card [data-field="keyPoints"]')).toHaveValue('張志豪與黃雅婷發生衝突。');
+});
+
+test('存不進紀錄本時明確說沒有存，不會顯示已存入', async ({ page }) => {
+  await mockGemini(page);
+  await ready(page);
+  await page.addInitScript(() => {
+    const o = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (k, v) { if (k === 'crh.history') throw new DOMException('full', 'QuotaExceededError'); return o.call(this, k, v); };
+  });
+  await page.goto('/');
+  await page.fill('#event', '今天遲到');
+  await generate(page);
+  await page.click('#btnSave');
+  await expect(page.locator('#toast')).toContainText('沒有存進紀錄本');
+  await expect(page.locator('#historyCount')).toHaveText('0');
+});
+
+test('AI 回覆斷在一半：自動再要一次，仍不完整就保留原本內容並說明', async ({ page }) => {
+  const calls = await mockGemini(page, (c, n) => (n === 1 ? DEFAULT_REPLY : { key_points: '只有一半', contact: '' }));
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#event', '今天遲到');
+  await generate(page);
+  const before = await page.inputValue('#contact');
+  await page.click('#btnRegenerate');
+  await expect(page.locator('#status')).toHaveText('產生失敗');
+  await expect(page.locator('#toast')).toContainText('原本的內容已保留');
+  expect(calls).toHaveLength(3);
+  await expect(page.locator('#contact')).toHaveValue(before);
+});
+
+// 依模型決定回應；list 是 ListModels 回傳的模型
+async function mockModels(page, list, byModel) {
+  const used = [];
+  await page.route(API, async (route) => {
+    const req = route.request();
+    if (req.method() === 'OPTIONS') return route.fulfill({ status: 204, headers: CORS });
+    if (req.method() === 'GET') return route.fulfill({ headers: CORS, json: { models: list.map((id) => ({ name: `models/${id}`, displayName: id, supportedGenerationMethods: ['generateContent'] })) } });
+    const id = req.url().match(/models\/([^:]+)/)[1];
+    used.push(id);
+    const err = byModel[id];
+    if (err) return route.fulfill({ status: err.status, headers: CORS, json: { error: { message: 'x', details: err.details || [] } } });
+    return route.fulfill({ headers: CORS, json: { candidates: [{ content: { parts: [{ text: JSON.stringify(DEFAULT_REPLY) }] } }] } });
+  });
+  return used;
+}
+
+test('模型停用：按一次就自動換下一個並記住；不會換到 Pro 或 2.x', async ({ page }) => {
+  const used = await mockModels(page, ['gemini-9.9-flash-lite', 'gemini-2.5-flash-lite', 'gemini-9.9-pro', 'gemini-3.5-flash'], { 'gemini-9.9-flash-lite': { status: 404 } });
+  await ready(page, { storage: { 'crh.model': 'gemini-9.9-flash-lite' } });
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('crh.model', 'gemini-9.9-flash-lite'));
+  await page.fill('#event', '今天遲到');
+  await generate(page);
+  await expect(page.locator('#status')).toContainText('完成 ✓（gemini-3.5-flash）');
+  expect(used).toEqual(['gemini-9.9-flash-lite', 'gemini-3.5-flash']);
+  expect(await page.evaluate(() => localStorage.getItem('crh.model'))).toBe('gemini-3.5-flash');
+});
+
+test('每日額度用完：自動換下一個模型，下一次直接用可以用的，原本選的模型不變', async ({ page }) => {
+  const daily = { status: 429, details: [{ violations: [{ quotaId: 'GenerateRequestsPerDayPerProject' }] }] };
+  const used = await mockModels(page, ['gemini-3.5-flash-lite', 'gemini-3.5-flash'], { 'gemini-3.5-flash-lite': daily });
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#event', '今天遲到');
+  await generate(page);
+  await page.click('#btnRegenerate');
+  await expect.poll(() => used.length).toBe(3);
+  expect(used).toEqual(['gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-3.5-flash']);
+  expect(await page.evaluate(() => localStorage.getItem('crh.model'))).toBe('gemini-3.5-flash-lite');
+});
+
+test('重複儲存只算一筆；換一天另存新的；事件改寫過會先問', async ({ page }) => {
+  await mockGemini(page);
+  await ready(page);
+  await page.goto('/');
+  const count = () => page.evaluate(() => JSON.parse(localStorage.getItem('crh.history')).length);
+  await page.fill('#studentName', '王小明');
+  await page.fill('#event', '今天遲到');
+  await generate(page);
+  await page.click('#btnSave');
+  await page.fill('#contact', '老師手動改過的內容');
+  await page.click('#btnSave');
+  await expect(page.locator('#toast')).toContainText('已更新');
+  expect(await count()).toBe(1);
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('crh.history'))[0].contact)).toBe('老師手動改過的內容');
+  await page.fill('#event', '另一件事');
+  page.once('dialog', (d) => d.dismiss()); // 取消＝另存新的一筆
+  await page.click('#btnSave');
+  expect(await count()).toBe(2);
+  await page.fill('#date', '2026-01-05');
+  await page.click('#btnSave');
+  expect(await count()).toBe(3);
+});
+
+test('重複儲存（批次）：全部存入按兩次不會重複', async ({ page }) => {
+  await mockGemini(page);
+  await ready(page);
+  await page.goto('/');
+  await page.click('#tabBatch');
+  await page.click('.seat[data-seat="3"]');
+  await page.click('#batchTagLib [data-tag="遲到"]');
+  await page.click('#btnBatchGenerate');
+  await expect(page.locator('#batchProgressText')).toContainText('全部完成');
+  await page.click('#btnBatchSaveAll');
+  await page.click('#btnBatchSaveAll');
+  await expect(page.locator('#toast')).toContainText('更新原本那筆');
+  await page.click('.batch-card [data-bact="save"]');
+  expect(await page.evaluate(() => JSON.parse(localStorage.getItem('crh.history')).length)).toBe(1);
+});
+
+test('卡住時可以取消；60 秒沒回應會自動停止，內容都保留', async ({ page }) => {
+  await page.clock.install();
+  await page.route(API, () => {}); // 永遠不回應
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#event', '今天遲到');
+  await page.fill('#contact', '原本的內容');
+  await page.click('#btnGenerate');
+  await expect(page.locator('#btnCancelAi')).toBeVisible();
+  await page.click('#btnCancelAi');
+  await expect(page.locator('#status')).toContainText('已取消');
+  await expect(page.locator('#btnGenerate')).toBeEnabled();
+  await page.click('#btnGenerate');
+  await expect(page.locator('#btnCancelAi')).toBeVisible();
+  await page.clock.fastForward(61000);
+  await expect(page.locator('#status')).toHaveText('產生失敗');
+  await expect(page.locator('#toast')).toContainText('60 秒');
+  await expect(page.locator('#contact')).toHaveValue('原本的內容');
+});
+
+const STATS = 'http://localhost:5180/__stats';
+async function collectStats(page) {
+  const sent = [];
+  await page.addInitScript((u) => { window.__crhStatsUrl = u; navigator.sendBeacon = (url, body) => { fetch(url, { method: 'POST', body }); return true; }; }, STATS);
+  await page.route(STATS, (route) => { sent.push(route.request().postData()); return route.fulfill({ status: 204 }); });
+  return sent;
+}
+
+test('匿名統計：只送次數與代碼，不含姓名、內容、金鑰；失敗三次算卡住一次', async ({ page }) => {
+  const sent = await collectStats(page);
+  await mockGemini(page, (c, n) => (n <= 4 ? { status: 400, message: 'API key not valid' } : DEFAULT_REPLY));
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#studentName', '王小明');
+  await page.fill('#event', '小明今天遲到');
+  for (let i = 0; i < 4; i += 1) {
+    await page.click('#btnGenerate');
+    await expect(page.locator('#btnGenerate')).toBeEnabled();
+    await expect(page.locator('#status')).toHaveText('產生失敗');
+  }
+  await generate(page);
+  await expect.poll(() => sent.map((x) => JSON.parse(x).counts.genOk || 0).reduce((a, b) => a + b, 0), { timeout: 9000 }).toBe(1);
+  const total = {};
+  sent.forEach((x) => {
+    const d = JSON.parse(x);
+    expect(Object.keys(d).sort()).toEqual(['codes', 'counts', 'device', 'source', 'tool', 'version']);
+    Object.entries({ ...d.counts, ...d.codes }).forEach(([k, v]) => { total[k] = (total[k] || 0) + v; });
+  });
+  expect(total).toEqual({ firstOpen: 1, dayOpen: 1, open: 1, genFail: 4, stuck: 1, genOk: 1, 400: 4 });
+  expect(sent.join()).not.toMatch(/小明|遲到|TEST-KEY|key not valid/);
+});
+
+test('匿名統計：設定可關閉，關閉後完全不送；說明寫在設定與使用說明', async ({ page }) => {
+  const sent = await collectStats(page);
+  await ready(page, { storage: { 'crh.noStats': '1' } });
+  await page.goto('/');
+  await page.waitForTimeout(4500);
+  expect(sent).toHaveLength(0);
+  await page.click('#btnSettings');
+  await expect(page.locator('#statsOn')).not.toBeChecked();
+  await expect(page.locator('.stats-privacy')).toContainText('不會送出');
+  await page.check('#statsOn');
+  expect(await page.evaluate(() => localStorage.getItem('crh.noStats'))).toBeNull();
+});
+
+for (const [name, ua, href] of [
+  ['Threads（Android）', 'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/129.0 Mobile Safari/537.36 Barcelona 350.0.0', /^intent:.*com\.android\.chrome/],
+  ['LINE', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Safari Line/14.0', /openExternalBrowser=1/],
+  ['臉書（iPhone）', 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 [FBAN/FBIOS;FBAV/480.0]', null],
+]) {
+  test(`App 內建瀏覽器：${name} 顯示提醒，可以先在這裡用`, async ({ browser }) => {
+    const ctx = await browser.newContext({ userAgent: ua, viewport: { width: 375, height: 740 } });
+    const page = await ctx.newPage();
+    await ready(page);
+    await page.goto('http://localhost:5180/');
+    await expect(page.locator('#inAppBanner')).toBeVisible();
+    if (href) await expect(page.locator('#inAppOpen')).toHaveAttribute('href', href);
+    else await expect(page.locator('#inAppOpen')).toBeHidden();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+    await page.click('#inAppClose');
+    await expect(page.locator('#inAppBanner')).toBeHidden();
+    await ctx.close();
+  });
+}
+
+test('一般瀏覽器不顯示內建瀏覽器提醒', async ({ page }) => {
+  await ready(page);
+  await page.goto('/');
+  await expect(page.locator('#inAppBanner')).toBeHidden();
+});
+
+test('手機版：按下產生後，「取消」鈕在畫面內看得到', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 667 });
+  await page.route(API, () => {});
+  await ready(page);
+  await page.goto('/');
+  await page.fill('#event', '今天遲到');
+  await page.click('#btnGenerate');
+  await expect(page.locator('#btnCancelAi')).toBeInViewport({ ratio: 1 });
+  await page.waitForTimeout(900); // 等自動捲動停下來
+  await expect(page.locator('#btnCancelAi')).toBeInViewport({ ratio: 1 });
+});
