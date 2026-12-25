@@ -1141,3 +1141,74 @@ test('手機版：按下產生後，「取消」鈕在畫面內看得到', async
   await page.waitForTimeout(900); // 等自動捲動停下來
   await expect(page.locator('#btnCancelAi')).toBeInViewport({ ratio: 1 });
 });
+
+// ---------------------------------------------------------------------------
+// 手機第一個畫面、把網址傳到電腦
+const PHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1';
+async function phonePage(browser, { ua = PHONE_UA, height = 667, ...opts } = {}) {
+  const ctx = await browser.newContext({ userAgent: ua, viewport: { width: 375, height }, hasTouch: true, permissions: ['clipboard-read', 'clipboard-write'] });
+  const page = await ctx.newPage();
+  await ready(page, { key: false, onboarded: false, ...opts });
+  await page.goto('http://localhost:5180/');
+  return { ctx, page };
+}
+
+test('手機第一次打開：精簡歡迎畫面一次看完，按範例直接看到結果；第二次不再跳出', async ({ browser }) => {
+  const { ctx, page } = await phonePage(browser);
+  await expect(page.locator('#welcomeDialog')).toBeVisible();
+  await expect(page.locator('#helpDialog')).toBeHidden();
+  // 小手機也不用捲動，最下面的按鈕看得到
+  await expect(page.locator('#welcomeDialog .welcome-foot [data-close]')).toBeInViewport({ ratio: 1 });
+  expect(await page.evaluate(() => { const d = document.querySelector('#welcomeDialog'); return d.scrollHeight <= d.clientHeight && document.documentElement.scrollWidth <= innerWidth; })).toBe(true);
+  await page.click('#btnWelcomeDemo');
+  await expect(page.locator('#keyPoints')).toHaveValue(/林小安/);
+  await expect(page.locator('#demoNote [data-open-send]')).toBeVisible();
+  await page.reload();
+  await page.waitForTimeout(900);
+  await expect(page.locator('#welcomeDialog')).toBeHidden();
+  await ctx.close();
+});
+
+test('手機：傳到電腦只傳乾淨網址，LINE、寄信、複製都正確', async ({ browser }) => {
+  const { ctx, page } = await phonePage(browser, { onboarded: true });
+  await page.fill('#event', '王小明今天遲到');
+  await page.click('#pcTip [data-open-send]');
+  const dlg = page.locator('#sendDialog');
+  await expect(dlg).toBeVisible();
+  const line = decodeURIComponent(await dlg.locator('[data-send="line"]').getAttribute('href'));
+  const mail = decodeURIComponent(await dlg.locator('[data-send="mail"]').getAttribute('href'));
+  expect(line).toMatch(/^https:\/\/line\.me\/R\/share\?text=[^]*https:\/\/cagoooo\.github\.io\/counseling\/$/);
+  expect(mail).toMatch(/^mailto:\?subject=.*&body=https:\/\/cagoooo\.github\.io\/counseling\/$/);
+  expect(line + mail).not.toMatch(/王小明|遲到/);
+  await dlg.locator('[data-send="copy"]').click();
+  await expect(page.locator('#toast')).toContainText('已複製網址');
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('https://cagoooo.github.io/counseling/');
+  await ctx.close();
+});
+
+test('手機：傳到電腦提示關掉後不再出現；已設定金鑰或在內建瀏覽器時不重複顯示', async ({ browser }) => {
+  const a = await phonePage(browser, { onboarded: true });
+  await a.page.click('#pcTipClose');
+  await a.page.reload();
+  await expect(a.page.locator('#pcTip')).toBeHidden();
+  await a.ctx.close();
+  const b = await phonePage(browser, { onboarded: true, key: true });
+  await expect(b.page.locator('#pcTip')).toBeHidden();
+  await b.ctx.close();
+  const c = await phonePage(browser, { onboarded: true, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Barcelona 350.0' });
+  await expect(c.page.locator('#pcTip')).toBeHidden();
+  await c.page.click('#inAppBanner [data-open-send]');
+  await expect(c.page.locator('#sendDialog')).toBeVisible();
+  await c.ctx.close();
+});
+
+test('手機：從歡迎畫面看金鑰申請教學；電腦第一次仍是完整說明、沒有傳到電腦提示', async ({ browser, page }) => {
+  const { ctx, page: phone } = await phonePage(browser);
+  await phone.click('#btnWelcomeHelp');
+  await expect(phone.locator('#helpKeyTitle')).toBeInViewport();
+  await ctx.close();
+  await ready(page, { key: false, onboarded: false });
+  await page.goto('/');
+  await expect(page.locator('#helpDialog')).toBeVisible();
+  await expect(page.locator('#pcTip')).toBeHidden();
+});

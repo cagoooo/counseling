@@ -785,3 +785,27 @@ a.footer-link { text-decoration: none; display: inline-flex; align-items: center
 .name-rows small { color: var(--muted); font-weight: 600; }
 .name-rows select { width: auto; min-width: 150px; }
 .stats-privacy { margin: 8px 0 0; padding-left: 1.3em; font-size: var(--fs-sm); color: var(--muted); display: grid; gap: 4px; }
+
+/* ===== 手機：第一次打開的歡迎畫面、把網址傳到電腦 ===== */
+.pc-tip { display: flex; align-items: center; gap: 8px; margin: 10px 16px 0; padding: 8px 8px 8px 14px; background: var(--primary-soft); border-radius: 12px; font-size: var(--fs-sm); }
+.pc-tip[hidden] { display: none; }
+.pc-tip > span { flex: 1 1 auto; min-width: 0; }
+.pc-tip .btn { flex: none; white-space: nowrap; }
+body:not(.is-phone) .phone-only { display: none; }
+#welcomeTitle:focus, #sendTitle:focus { outline: none; }
+.welcome-demo { display: grid; gap: 6px; margin: 4px 0 12px; }
+.welcome-demo p { margin: 0; padding: 8px 14px; border-radius: 12px; line-height: 1.6; }
+.welcome-demo small { display: block; font-size: var(--fs-xs); font-weight: 700; color: var(--muted); }
+.welcome-demo .said { background: var(--accent-soft); }
+.welcome-demo .wrote { background: var(--primary-soft); }
+.welcome-main { width: 100%; justify-content: center; }
+.welcome-pc { margin: 14px 0 0; font-size: var(--fs-md); }
+.send-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.send-row .btn { justify-content: center; text-align: center; text-decoration: none; padding: 10px 8px; }
+.welcome .small-text { margin-bottom: 8px; }
+.send-row .btn[hidden] { display: none; }
+.send-row [data-send="share"] { grid-column: 1 / -1; }
+.send-row .send-line { grid-column: 1 / -1; background: #06c755; border-color: #06c755; color: #06280f; font-weight: 700; }
+.send-url { text-align: center; margin: 14px 0; padding: 10px; background: var(--field); border: 1px dashed var(--line); border-radius: 12px; }
+.send-url strong { font-size: var(--fs-md); overflow-wrap: anywhere; user-select: all; }
+.welcome-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; margin-top: 12px; }

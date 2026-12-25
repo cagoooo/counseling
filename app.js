@@ -18,6 +18,7 @@
     badModels: 'crh.badModels', // 暫時不用的模型：{ 模型: 到期時間 }
     noStats: 'crh.noStats', // '1'＝老師關閉匿名統計
     lastOpen: 'crh.lastOpen',
+    pcTipClosed: 'crh.pcTipClosed', // '1'＝手機上關掉了「傳到電腦」提示
   };
 
   const CATEGORIES = ['人際關係', '情緒困擾', '學習適應', '生活常規', '行為偏差', '家庭關係', '身心健康', '校園安全', '生涯興趣', '其他'];
@@ -2328,6 +2329,7 @@
   // ---------- 設定 ----------
   function renderKeyDot() {
     $('#keyDot').classList.toggle('on', !!getApiKey());
+    renderPcTip();
     $('#btnSettings').title = getApiKey() ? `已設定金鑰（模型：${getModel() || '自動'}）` : '尚未設定 Gemini API 金鑰';
   }
 
@@ -2532,10 +2534,50 @@
     else if (/Android/i.test(navigator.userAgent)) open.href = `intent://${location.host}${location.pathname}#Intent;scheme=https;package=com.android.chrome;S.browser_fallback_url=${encodeURIComponent(url)};end`;
     else open.hidden = true; // iPhone 沒有可靠的方法直接叫出 Safari，只給步驟
     $('#inAppCopy').onclick = async () => toast((await copyText(url)) ? '已複製網址，貼到 Chrome 或 Safari 開啟 ✓' : '複製失敗，請改用右上角「⋯」選單', '', 4500);
-    $('#inAppClose').onclick = () => { box.hidden = true; try { sessionStorage.setItem('crh.inAppClosed', '1'); } catch { /* 忽略 */ } syncStickyHeights(); };
+    $('#inAppClose').onclick = () => { box.hidden = true; try { sessionStorage.setItem('crh.inAppClosed', '1'); } catch { /* 忽略 */ } renderPcTip(); };
+  }
+
+  // ---------- 手機：把網址傳到電腦 ----------
+  // 只傳網址；網址不加任何參數，老師收到的是乾淨、認得出來的連結
+  const isPhone = () => deviceType() === 'mobile';
+  function renderPcTip() {
+    // 內建瀏覽器提醒已經有「傳到電腦」鈕，不重複顯示；設定好金鑰代表要在手機上用，也不再提醒
+    $('#pcTip').hidden = !isPhone() || !!getApiKey() || !$('#inAppBanner').hidden || store.get('localStorage', KEYS.pcTipClosed) === '1';
+    syncStickyHeights();
+  }
+  function setupSend() {
+    const url = 'https://cagoooo.github.io/counseling/';
+    const title = '輔導紀錄小幫手';
+    const text = `${title}（在電腦上打開）\n${url}`;
+    document.body.classList.toggle('is-phone', isPhone());
+    $$('[data-send]').forEach((el) => {
+      const how = el.dataset.send;
+      if (how === 'line') el.href = `https://line.me/R/share?text=${encodeURIComponent(text)}`;
+      if (how === 'mail') el.href = `mailto:?subject=${encodeURIComponent(`${title}（在電腦上打開）`)}&body=${encodeURIComponent(url)}`;
+      if (how === 'share') el.hidden = !navigator.share;
+      el.addEventListener('click', async () => {
+        track('sendPc');
+        if (how === 'copy') toast((await copyText(url)) ? '已複製網址，貼到信件或聊天室傳給自己 ✓' : '複製失敗，請在電腦輸入 cagoooo.github.io/counseling', '', 4500);
+        if (how === 'share') { try { await navigator.share({ title, url }); } catch { /* 老師取消分享 */ } }
+      });
+    });
+    $$('[data-open-send]').forEach((el) => el.addEventListener('click', () => $('#sendDialog').showModal()));
+    $('#pcTipClose').addEventListener('click', () => { store.set('localStorage', KEYS.pcTipClosed, '1'); renderPcTip(); });
+    $('#btnWelcomeDemo').addEventListener('click', () => { $('#welcomeDialog').close(); switchView('single'); showDemo(); });
+    $('#btnWelcomeHelp').addEventListener('click', () => {
+      $('#welcomeDialog').close();
+      openHelp();
+      $('#helpKeyTitle').scrollIntoView({ block: 'start' });
+    });
   }
 
   // ---------- 新手上路 ----------
+  // 第一次來：手機看一個畫面的精簡版，電腦看完整使用說明
+  function openFirstVisit() {
+    if (!isPhone()) { openHelp(); return; }
+    store.set('localStorage', KEYS.onboarded, '1');
+    $('#welcomeDialog').showModal();
+  }
   function openHelp() {
     store.set('localStorage', KEYS.onboarded, '1'); // 看過一次就不再自動跳出
     $('#helpDialog').showModal();
@@ -2935,6 +2977,8 @@
       toast('已關閉公用電腦模式');
     });
 
+    setupSend();
+
     // 取消產生、匿名統計開關
     $('#btnCancelAi').addEventListener('click', () => { if (cancelCtl) cancelCtl.abort(); });
     $('#statsOn').addEventListener('change', (e) => {
@@ -3029,6 +3073,6 @@
   switchView(store.get('localStorage', KEYS.view) === 'batch' ? 'batch' : 'single');
   // 第一次來的老師自動顯示使用說明
   if (!store.get('localStorage', KEYS.onboarded) && !/[?&]swdemo=1/.test(location.search)) {
-    setTimeout(() => { if (!document.querySelector('dialog[open]')) openHelp(); }, 500);
+    setTimeout(() => { if (!document.querySelector('dialog[open]')) openFirstVisit(); }, 500);
   }
 })();
