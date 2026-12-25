@@ -809,3 +809,17 @@ body:not(.is-phone) .phone-only { display: none; }
 .send-url { text-align: center; margin: 14px 0; padding: 10px; background: var(--field); border: 1px dashed var(--line); border-radius: 12px; }
 .send-url strong { font-size: var(--fs-md); overflow-wrap: anywhere; user-select: all; }
 .welcome-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 12px; margin-top: 12px; }
+
+/* ===== 金鑰設定：一步一步帶 ===== */
+#keyTitle:focus { outline: none; }
+.key-steps { list-style: none; counter-reset: k; margin: 12px 0; padding: 0; display: grid; gap: 14px; }
+.key-steps > li { counter-increment: k; position: relative; padding-left: 42px; }
+.key-steps > li::before { content: counter(k); position: absolute; left: 0; top: 0; width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center; background: var(--primary); color: #fff; font-weight: 700; }
+.key-steps > li.done::before { content: '✓'; }
+.key-steps h3 { margin: 0; font-size: var(--fs-md); line-height: 30px; }
+.key-steps p { margin: 2px 0 8px; }
+.key-steps .btn { text-decoration: none; }
+.key-steps .field { margin: 10px 0 0; }
+.key-steps .check { margin: 2px 0 10px; }
+#keyForm .btn[hidden], #btnSettingsGuide[hidden] { display: none; }
+@media (max-width: 640px) { .key-steps .btn { width: 100%; min-height: 46px; } }

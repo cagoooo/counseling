@@ -125,7 +125,13 @@
     store.del('sessionStorage', KEYS.apiKey);
     if (key) store.set(remember ? 'localStorage' : 'sessionStorage', KEYS.apiKey, key);
   }
-  const getModel = () => store.get('localStorage', KEYS.model) || '';
+  // 2.x 以前的模型已停用，或新金鑰不能用：不列進選單，以前存過的也當作沒選，會自動挑新的
+  const modelVersion = (id) => parseFloat((String(id).match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
+  const isOldModel = (id) => modelVersion(id) > 0 && modelVersion(id) < 3;
+  const getModel = () => {
+    const m = store.get('localStorage', KEYS.model) || '';
+    return isOldModel(m) ? '' : m;
+  };
   const setModel = (m) => (m ? store.set('localStorage', KEYS.model, m) : store.del('localStorage', KEYS.model));
 
   // 公用電腦模式：草稿、批次、紀錄本、名冊改存在「這個分頁」（sessionStorage），關閉分頁就清除
@@ -861,8 +867,7 @@
     else if (/pro/.test(id)) s += 100;
     if (/preview|exp/.test(id)) s -= 40;
     if (/latest/.test(id)) s += 3;
-    const v = parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0');
-    return s + v * 10;
+    return s + modelVersion(id) * 10;
   }
   async function fetchModels(key, signal) {
     const res = await requestJson(`${API_BASE}/models?pageSize=1000`, { headers: { 'x-goog-api-key': key } }, { timeout: 20000, signal });
@@ -870,7 +875,7 @@
     const models = ((res.data && res.data.models) || [])
       .filter((m) => (m.supportedGenerationMethods || []).includes('generateContent'))
       .map((m) => ({ id: m.name.replace(/^models\//, ''), label: m.displayName || m.name }))
-      .filter((m) => /^gemini-/.test(m.id) && !EXCLUDE_MODEL.test(m.id))
+      .filter((m) => /^gemini-/.test(m.id) && !EXCLUDE_MODEL.test(m.id) && !isOldModel(m.id))
       .sort((a, b) => rankModel(b.id) - rankModel(a.id));
     store.set('localStorage', KEYS.models, JSON.stringify(models.map((m) => m.id)));
     return models;
@@ -889,7 +894,7 @@
   }
   function forgetModels() { store.del('localStorage', KEYS.models); store.del('localStorage', KEYS.badModels); }
   // 自動換只選 Flash 系列 3.0 以上：Pro 較貴、免費額度少，2.x 新金鑰不能用
-  const canFallback = (id) => /flash/.test(id) && (parseFloat((id.match(/gemini-(\d+(?:\.\d+)?)/) || [])[1] || '0') >= 3) && !isBadModel(id);
+  const canFallback = (id) => /flash/.test(id) && modelVersion(id) >= 3 && !isBadModel(id);
   async function nextModel(tried, signal) {
     let ids = readJson(KEYS.models, []);
     if (!ids.length) {
@@ -972,18 +977,19 @@
     }
   }
 
+  const NO_MODEL_TEXT = '這把金鑰找不到還能用的 Gemini 模型（舊模型已經停用），請用個人 Gmail 重新申請一把金鑰。';
   async function ensureModel(signal) {
     if (getModel()) return getModel();
     const models = await fetchModels(getApiKey(), signal);
     const pick = models.find((m) => !isBadModel(m.id)) || models[0];
-    if (!pick) throw new FlowError('nomodel', '這個金鑰找不到可用的 Gemini 模型。');
+    if (!pick) throw new FlowError('nomodel', NO_MODEL_TEXT);
     setModel(pick.id);
     return pick.id;
   }
 
   function requireKey(altHint) {
     if (getApiKey()) return true;
-    openSettings(`先設定 Gemini API 金鑰；或關掉這個視窗，改用「${altHint}」，也可以按「👀 先看範例」看看成果。`);
+    openKeyGuide(`要先有金鑰才能用 AI。不想申請，可以關掉這個視窗，改按「${altHint}」。`);
     return false;
   }
 
@@ -2367,6 +2373,7 @@
     $('#publicMode').checked = isPublicMode();
     $('#statsOn').checked = statsOn();
     $('#rememberKey').disabled = isPublicMode();
+    $('#btnSettingsGuide').hidden = !!getApiKey();
     $('#settingsDialog').showModal();
     if (!getApiKey()) $('#apiKey').focus();
   }
@@ -2566,8 +2573,7 @@
     $('#btnWelcomeDemo').addEventListener('click', () => { $('#welcomeDialog').close(); switchView('single'); showDemo(); });
     $('#btnWelcomeHelp').addEventListener('click', () => {
       $('#welcomeDialog').close();
-      openHelp();
-      $('#helpKeyTitle').scrollIntoView({ block: 'start' });
+      openKeyGuide();
     });
   }
 
@@ -2590,17 +2596,115 @@
     return models;
   }
 
+  // ---------- 金鑰：貼上時先檢查格式 ----------
+  // Google 2026-05-28 起新發的金鑰是「AQ.」開頭，舊的是「AIza」開頭（共 39 字），兩種都能用
+  function readKey(raw) {
+    const text = String(raw || '').replace(/[\u200B-\u200D\uFEFF]/g, '').trim();
+    const bad = (error) => ({ key: '', error });
+    if (!text) return bad('還沒有貼上金鑰');
+    const solid = /^[\w.\-\s]+$/.test(text) ? text.replace(/\s+/g, '') : text; // 換行或空格切斷的接回來
+    const hit = solid.match(/AIza[\w-]{35}|AQ\.[\w.-]{30,}/); // 連同引號或其他文字一起貼進來也找得到
+    if (hit && !/\.{3}/.test(hit[0])) return { key: hit[0], error: '' };
+    if (/…|\.{3}|\*{3}|•{2}/.test(text)) return bad('這是縮短顯示的金鑰，中間被省略了。請按金鑰旁邊的「複製圖示」，不要用選取文字的方式。');
+    if (/^AIza|^AQ\./.test(solid)) return bad(`金鑰少了一段（現在只有 ${solid.length} 個字），請重新按「複製圖示」再貼一次。`);
+    if (/^https?:|:\/\/|google\.com/i.test(text)) return bad('貼到的是網址，不是金鑰。請回到申請頁，按金鑰旁邊的「複製圖示」。');
+    if (/@/.test(text)) return bad('貼到的是信箱，不是金鑰。');
+    if (/^(sk-|gsk_|xai-)/.test(solid)) return bad('這是其他 AI 服務的金鑰，這裡要用 Google 的 Gemini 金鑰。');
+    if (/^(gen-lang-client|projects\/|\d+$)/.test(solid)) return bad('這是專案編號，不是金鑰。請按金鑰旁邊的「複製圖示」。');
+    if (!/^[\w.-]{20,}$/.test(solid)) return bad('貼到的內容不像金鑰。金鑰是 AQ. 或 AIza 開頭的一長串英數字。');
+    return { key: solid, error: '' }; // 沒看過的格式：交給 Google 判斷，以後換格式也不會擋到
+  }
+  // 向 Google 確認後才存；失敗會丟出錯誤，原本的金鑰不變
+  async function verifyAndSaveKey(key, remember) {
+    const models = await fetchModels(key);
+    if (!models.length) throw new FlowError('nomodel', NO_MODEL_TEXT);
+    if (key !== getApiKey()) store.del('localStorage', KEYS.badModels); // 換金鑰就重新計算
+    setApiKey(key, remember);
+    track('keyOk');
+    return models;
+  }
+
+  function setKeyStatus(msg, type = '') {
+    const el = $('#keyStatus');
+    el.textContent = msg;
+    el.className = `status-line ${type}`;
+  }
+  function openKeyGuide(hint) {
+    $('#keyHint').hidden = !hint;
+    $('#keyHint').textContent = hint || '';
+    $('#keyInApp').hidden = !inApp;
+    $('#keyInput').value = '';
+    $('#keyRemember').checked = !isPublicMode() && isKeyRemembered();
+    $('#keyRemember').disabled = isPublicMode();
+    $('#keyStep1').classList.remove('done');
+    setKeyStatus('');
+    track('keyGuide');
+    $('#keyDialog').showModal();
+  }
+  let keyBusy = false;
+  async function submitKeyGuide() {
+    if (keyBusy) return;
+    const { key, error } = readKey($('#keyInput').value);
+    if (error) {
+      setKeyStatus(error, 'err');
+      if ($('#keyInput').value.trim()) track('keyFormat');
+      return;
+    }
+    if (!requireOnline()) return;
+    keyBusy = true;
+    $('#btnKeySave').disabled = true;
+    setKeyStatus('正在向 Google 確認金鑰…');
+    try {
+      const models = await verifyAndSaveKey(key, $('#keyRemember').checked);
+      if (!models.some((m) => m.id === getModel())) setModel(models[0].id);
+      fillModelSelect(models, getModel());
+      renderKeyDot();
+      $('#keyInput').value = '';
+      setKeyStatus('✓ 金鑰可以用，設定完成', 'ok');
+      toast('設定完成 ✓ 現在可以按「✨ AI 整理成輔導紀錄」了', '', 4500);
+      setTimeout(() => $('#keyDialog').close(), 900);
+    } catch (e) {
+      setKeyStatus(friendlyError(e), 'err');
+      trackFail('keyFail', e);
+    } finally {
+      keyBusy = false;
+      $('#btnKeySave').disabled = false;
+    }
+  }
+  function setupKeyGuide() {
+    $('#btnKeyPage').addEventListener('click', () => { $('#keyStep1').classList.add('done'); track('keyPage'); });
+    $('#btnKeyPaste').addEventListener('click', async () => {
+      let text = '';
+      try { text = await navigator.clipboard.readText(); } catch { /* 瀏覽器不允許讀剪貼簿 */ }
+      if (!text.trim()) {
+        setKeyStatus(isPhone() ? '讀不到剪貼簿，請長按下面的欄位，選「貼上」。' : '讀不到剪貼簿，請點下面的欄位，按 Ctrl＋V 貼上。', 'err');
+        $('#keyInput').focus();
+        return;
+      }
+      $('#keyInput').value = text.trim().slice(0, 300);
+      submitKeyGuide();
+    });
+    $('#keyInput').addEventListener('paste', () => setTimeout(submitKeyGuide)); // 貼上就自動檢查
+    $('#keyInput').addEventListener('input', () => setKeyStatus(''));
+    $('#keyForm').addEventListener('submit', (e) => { e.preventDefault(); submitKeyGuide(); });
+    $('#btnSettingsGuide').addEventListener('click', () => { $('#settingsDialog').close(); openKeyGuide(); });
+  }
+
   async function saveSettings() {
-    const key = $('#apiKey').value.trim();
-    if (!key) { setSettingsStatus('請先貼上金鑰', 'err'); return; }
+    const { key, error } = readKey($('#apiKey').value);
+    if (error) {
+      setSettingsStatus(error, 'err');
+      if ($('#apiKey').value.trim()) track('keyFormat');
+      return;
+    }
     const btn = $('#btnSaveKey');
     btn.disabled = true;
     try {
-      const models = await loadModelsInto(key);
-      if (!models.length) { setSettingsStatus('金鑰可用，但找不到能產生文字的 Gemini 模型。', 'err'); return; }
-      if (key !== getApiKey()) store.del('localStorage', KEYS.badModels); // 換金鑰就重新計算
-      setApiKey(key, $('#rememberKey').checked);
-      track('keyOk');
+      setSettingsStatus('正在向 Google 確認金鑰與可用模型…');
+      const chosen = $('#modelSelect').value || getModel(); // 老師剛在選單選的優先
+      const models = await verifyAndSaveKey(key, $('#rememberKey').checked);
+      $('#apiKey').value = key;
+      fillModelSelect(models, chosen);
       setModel($('#modelSelect').value);
       renderKeyDot();
       setSettingsStatus(`✓ 金鑰可用，已儲存（模型：${getModel()}）`, 'ok');
@@ -2772,7 +2876,7 @@
     });
     $('#btnCopyPrompt').addEventListener('click', copyPrompt);
     $('#btnDemo').addEventListener('click', showDemo);
-    $('#btnDemoKey').addEventListener('click', () => openSettings());
+    $('#btnDemoKey').addEventListener('click', () => openKeyGuide());
     $('#btnHelpDemo').addEventListener('click', () => { $('#helpDialog').close(); switchView('single'); showDemo(); });
     $('#btnBatchStop').addEventListener('click', () => {
       batchStop = true;
@@ -2978,6 +3082,7 @@
     });
 
     setupSend();
+    setupKeyGuide();
 
     // 取消產生、匿名統計開關
     $('#btnCancelAi').addEventListener('click', () => { if (cancelCtl) cancelCtl.abort(); });
@@ -2990,7 +3095,7 @@
     // 新手上路
     $('#btnHelp').addEventListener('click', openHelp);
     $$('.footer-link[data-footer]').forEach((b) => b.addEventListener('click', () => $(`#${b.dataset.footer}`).click()));
-    $('#btnHelpKey').addEventListener('click', () => { $('#helpDialog').close(); openSettings(); });
+    $('#btnHelpKey').addEventListener('click', () => { $('#helpDialog').close(); openKeyGuide(); });
     $('#btnRestore').addEventListener('click', () => $('#restoreFile').click());
     $('#restoreFile').addEventListener('change', (e) => {
       const f = e.target.files && e.target.files[0];

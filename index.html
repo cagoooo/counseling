@@ -15,8 +15,8 @@
   <meta property="og:url" content="https://cagoooo.github.io/counseling/">
   <meta property="og:title" content="輔導紀錄小幫手｜口語描述變正式輔導紀錄">
   <meta property="og:description" content="口語描述或點選標籤，整理成「輔導內容重點＋聯繫內容」，一鍵複製到校務系統。姓名自動換代號，期末可用座號批次補登。">
-  <meta property="og:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-3">
-  <meta property="og:image:secure_url" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-3">
+  <meta property="og:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-4">
+  <meta property="og:image:secure_url" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-4">
   <meta property="og:image:type" content="image/png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -24,7 +24,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="輔導紀錄小幫手｜口語描述變正式輔導紀錄">
   <meta name="twitter:description" content="口語描述或點選標籤，整理成正式輔導紀錄，一鍵複製到校務系統。">
-  <meta name="twitter:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-3">
+  <meta name="twitter:image" content="https://cagoooo.github.io/counseling/og-image.png?v=2026.12.25-4">
 
   <!-- 網站圖示與 PWA -->
   <link rel="icon" href="favicon.ico" sizes="any">
@@ -33,8 +33,8 @@
   <link rel="manifest" href="manifest.webmanifest">
   <meta name="apple-mobile-web-app-title" content="輔導紀錄">
 
-  <link rel="stylesheet" href="style.css?v=2026.12.25-3">
-  <script src="sw-register.js?v=2026.12.25-3" defer></script>
+  <link rel="stylesheet" href="style.css?v=2026.12.25-4">
+  <script src="sw-register.js?v=2026.12.25-4" defer></script>
 </head>
 <body>
   <header class="topbar no-print">
@@ -483,6 +483,7 @@
       </div>
       <p class="hint" id="settingsHint" hidden></p>
       <h3 class="dialog-section">🔑 AI 金鑰</h3>
+      <button type="button" class="btn small primary" id="btnSettingsGuide">第一次設定？一步一步帶你做</button>
       <p>本工具使用 Google Gemini API。金鑰只存在這台電腦的瀏覽器，並且只會直接送到 Google。</p>
       <label class="field">
         <span class="field-label">Gemini API 金鑰</span>
@@ -546,7 +547,7 @@
         <span>送出匿名次數，幫忙找出哪裡容易卡住（隨時可以關閉）</span>
       </label>
       <ul class="stats-privacy">
-        <li><strong>會送出</strong>：開啟、產生成功或失敗、按「傳到電腦」的次數、錯誤代碼、程式出錯在第幾行、手機或電腦、從哪一類網站來、網站版本。</li>
+        <li><strong>會送出</strong>：開啟、金鑰設定做到哪一步、產生成功或失敗、按「傳到電腦」的次數、錯誤代碼、程式出錯在第幾行、手機或電腦、從哪一類網站來、網站版本。</li>
         <li><strong>不會送出</strong>：學生姓名、輔導內容、名冊、紀錄本、API 金鑰、你的帳號與學校，也沒有可以認出是誰的編號。</li>
         <li>次數存在阿凱老師教育科技創新專區的後台（Google 主機），和一般網站一樣，主機會有短期的連線紀錄。</li>
       </ul>
@@ -646,6 +647,47 @@
     </div>
   </dialog>
 
+  <!-- 金鑰設定：一步一步帶 -->
+  <dialog id="keyDialog" class="modal" aria-labelledby="keyTitle">
+    <form method="dialog" class="modal-inner" id="keyForm">
+      <div class="modal-head">
+        <h2 id="keyTitle" tabindex="-1" autofocus>🔑 三步設定免費 AI 金鑰</h2>
+        <button type="button" class="icon-btn" data-close aria-label="關閉">✕</button>
+      </div>
+      <p class="hint" id="keyHint" hidden></p>
+      <p class="warn" id="keyInApp" hidden>你在 App 的內建瀏覽器裡，Google 不能在這裡登入。請先點「⋯」→「用瀏覽器開啟」，或 <button type="button" class="link-btn" data-open-send>💻 傳到電腦做</button></p>
+      <ol class="key-steps">
+        <li id="keyStep1">
+          <h3>打開 Google 申請頁</h3>
+          <p>用<strong>個人 Gmail</strong> 登入。學校信箱常常不能建立金鑰。</p>
+          <a class="btn primary" id="btnKeyPage" href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">打開申請頁 ↗</a>
+        </li>
+        <li>
+          <h3>建立並複製金鑰</h3>
+          <p>按「建立 API 金鑰」（Create API key），再按金鑰旁邊的<strong>複製圖示</strong>。金鑰是 AQ. 或 AIza 開頭的一長串英數字。</p>
+        </li>
+        <li>
+          <h3>回到這裡貼上</h3>
+          <label class="check">
+            <input type="checkbox" id="keyRemember">
+            <span>這是我自己的裝置，記住金鑰（公用電腦不要勾）</span>
+          </label>
+          <button type="button" class="btn primary" id="btnKeyPaste">📋 一鍵貼上</button>
+          <label class="field">
+            <span class="field-label">或自己貼在這裡</span>
+            <input id="keyInput" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="貼上金鑰，會自動檢查">
+          </label>
+        </li>
+      </ol>
+      <p class="status-line" id="keyStatus" role="status"></p>
+      <p class="small-text">金鑰只存在你的瀏覽器，只會直接送到 Google。<button type="button" class="link-btn phone-only" data-open-send>💻 想在電腦上做</button></p>
+      <div class="modal-actions">
+        <button type="button" class="btn" data-close>先不用</button>
+        <button type="submit" class="btn primary" id="btnKeySave">檢查並完成</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- 把網址傳到電腦 -->
   <dialog id="sendDialog" class="modal" aria-labelledby="sendTitle">
     <div class="modal-inner">
@@ -682,8 +724,8 @@
       <ol class="help-key">
         <li>打開 <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio 金鑰頁面</a>，用<strong>個人信箱</strong>（個人 Gmail）的 Google 帳號登入。⚠️ 學校信箱的帳號常常無法建立或使用金鑰，請用個人信箱的金鑰才對。</li>
         <li>按「建立 API 金鑰」（英文介面是 Create API key；畫面文字可能略有不同）。</li>
-        <li>複製產生的金鑰（AIza 開頭的一長串英數字）。</li>
-        <li>回到這裡按右上角「⚙️ 設定」，貼上金鑰後按「測試並儲存」。</li>
+        <li>按金鑰旁邊的複製圖示（金鑰是 AQ. 或 AIza 開頭的一長串英數字，兩種都可以用）。</li>
+        <li>回到這裡按下面的「🔑 一步一步設定金鑰」，按「一鍵貼上」，會自動檢查並完成。</li>
       </ol>
       <p class="small-text">沒有金鑰也能用：按「📋 不用金鑰：複製提示詞到 Gemini」，到 Gemini 網頁版貼上，再把回覆貼回來自動拆段。</p>
 
@@ -699,7 +741,7 @@
       </ul>
       <div class="modal-actions">
         <button type="button" class="btn" id="btnHelpDemo">👀 先看範例</button>
-        <button type="button" class="btn" id="btnHelpKey">⚙️ 設定 AI 金鑰</button>
+        <button type="button" class="btn" id="btnHelpKey">🔑 一步一步設定金鑰</button>
         <button type="button" class="btn primary" data-close>開始使用</button>
       </div>
     </div>
@@ -745,6 +787,6 @@
   <div id="printArea" class="print-only"></div>
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
-  <script src="app.js?v=2026.12.25-3"></script>
+  <script src="app.js?v=2026.12.25-4"></script>
 </body>
 </html>

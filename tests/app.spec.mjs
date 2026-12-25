@@ -2,6 +2,8 @@
 // Gemini API 全部以模擬回應取代：不需要金鑰、不花額度，並可檢查送出的內容有沒有外洩姓名。
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import { extname } from 'node:path';
 
 const API = 'https://generativelanguage.googleapis.com/**';
 const CORS = {
@@ -1205,10 +1207,138 @@ test('手機：傳到電腦提示關掉後不再出現；已設定金鑰或在�
 test('手機：從歡迎畫面看金鑰申請教學；電腦第一次仍是完整說明、沒有傳到電腦提示', async ({ browser, page }) => {
   const { ctx, page: phone } = await phonePage(browser);
   await phone.click('#btnWelcomeHelp');
-  await expect(phone.locator('#helpKeyTitle')).toBeInViewport();
+  await expect(phone.locator('#keyDialog')).toBeVisible();
+  await expect(phone.locator('#btnKeyPage')).toBeInViewport();
   await ctx.close();
   await ready(page, { key: false, onboarded: false });
   await page.goto('/');
   await expect(page.locator('#helpDialog')).toBeVisible();
   await expect(page.locator('#pcTip')).toBeHidden();
 });
+
+// ---------------------------------------------------------------------------
+// 金鑰一步一步設定
+const AQ_KEY = `AQ.${'Ab8_test-fake'.repeat(4)}`; // 測試用假金鑰
+const OLD_KEY = `AIza${'x'.repeat(35)}`;
+
+test('金鑰引導：沒有金鑰按產生會開引導；一鍵貼上新格式金鑰，自動檢查、儲存並關閉', async ({ page, context }) => {
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await mockGemini(page);
+  await ready(page, { key: false });
+  await page.goto('/');
+  await page.fill('#event', '今天遲到');
+  await page.click('#btnGenerate');
+  await expect(page.locator('#keyDialog')).toBeVisible();
+  await expect(page.locator('#keyHint')).toContainText('複製提示詞');
+  await expect(page.locator('#btnKeyPage')).toHaveAttribute('href', 'https://aistudio.google.com/apikey');
+  await page.evaluate((k) => navigator.clipboard.writeText(`  "${k}"\n`), AQ_KEY);
+  await page.click('#btnKeyPaste');
+  await expect(page.locator('#keyStatus')).toContainText('設定完成');
+  await expect(page.locator('#keyDialog')).toBeHidden();
+  // 沒勾「記住」：只留在這個分頁
+  expect(await page.evaluate(() => [sessionStorage.getItem('crh.apiKey'), localStorage.getItem('crh.apiKey'), localStorage.getItem('crh.model')])).toEqual([AQ_KEY, null, 'gemini-3.5-flash-lite']);
+  await generate(page);
+  await expect(page.locator('#keyPoints')).not.toHaveValue('');
+});
+
+test('金鑰引導：貼錯東西當場說明，不會送去 Google；舊格式與被換行切斷的金鑰也收', async ({ page }) => {
+  let asked = 0;
+  await page.route(API, (route) => { if (route.request().method() === 'GET') asked += 1; return route.fulfill({ status: 400, headers: CORS, json: { error: { message: 'API key not valid', details: [{ '@type': 'x/google.rpc.ErrorInfo', reason: 'API_KEY_INVALID' }] } } }); });
+  await ready(page, { key: false });
+  await page.goto('/');
+  await page.click('#btnSettings');
+  await page.click('#btnSettingsGuide');
+  for (const [text, why] of [
+    ['', '還沒有貼上'], ['https://aistudio.google.com/apikey', '網址'], ['AIzaSyAbc123', '少了一段'], ['AQ.Ab8', '少了一段'],
+    ['AIza...x9Qk', '縮短顯示'], ['teacher@example.com', '信箱'], ['gen-lang-client-0123456789', '專案編號'], ['sk-abcdefghijklmnopqrstuvwx', '其他 AI'], ['今天下課搶球', '不像金鑰'],
+  ]) {
+    await page.fill('#keyInput', text);
+    await page.click('#btnKeySave');
+    await expect(page.locator('#keyStatus'), text).toContainText(why);
+  }
+  expect(asked).toBe(0);
+  await page.fill('#keyInput', `${OLD_KEY.slice(0, 20)} ${OLD_KEY.slice(20)}`);
+  await page.click('#btnKeySave');
+  await expect(page.locator('#keyStatus')).toContainText('金鑰無效');
+  expect(asked).toBe(1);
+  expect(await page.evaluate(() => sessionStorage.getItem('crh.apiKey'))).toBe(null); // 沒通過就不存
+});
+
+test('金鑰引導：手機一樣能用、沒有水平捲動；內建瀏覽器會先提醒不能登入 Google', async ({ browser }) => {
+  const { ctx, page } = await phonePage(browser, { onboarded: true, ua: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Mobile/15E148 Barcelona 350.0' });
+  await page.click('#btnSettings');
+  await page.click('#btnSettingsGuide');
+  await expect(page.locator('#keyInApp')).toBeVisible();
+  const m = await page.evaluate(() => { const d = document.querySelector('#keyDialog'); return { over: d.scrollWidth - d.clientWidth, font: Math.min(...[...d.querySelectorAll('*')].filter((e) => e.getBoundingClientRect().width && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent.trim())).map((e) => parseFloat(getComputedStyle(e).fontSize))) }; });
+  expect(m.over).toBeLessThanOrEqual(0);
+  expect(m.font).toBeGreaterThanOrEqual(14);
+  await ctx.close();
+});
+
+test('過期模型：選單沒有 2.x；以前存過 2.x 直接改用新的，不會先撞一次', async ({ page }) => {
+  const used = await mockModels(page, ['gemini-2.5-flash', 'gemini-2.5-flash-lite', 'gemini-2.0-flash', 'gemini-3.5-flash-lite', 'gemini-3.5-flash', 'gemini-flash-latest'], {});
+  await ready(page, { storage: { 'crh.model': 'gemini-2.5-flash' } });
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('crh.model', 'gemini-2.5-flash'));
+  await page.fill('#event', '今天遲到');
+  await generate(page);
+  expect(used).toEqual(['gemini-3.5-flash-lite']);
+  await page.click('#btnSettings');
+  await page.click('#btnFetchModels');
+  await expect(page.locator('#settingsStatus')).toContainText('找到 3 個');
+  expect((await page.locator('#modelSelect option').evaluateAll((o) => o.map((x) => x.value))).filter((v) => /-[12]\./.test(v))).toEqual([]);
+});
+
+test('過期模型：金鑰只剩 2.x 時直接說明原因，不去試', async ({ page }) => {
+  const used = await mockModels(page, ['gemini-2.5-flash', 'gemini-2.0-flash'], {});
+  await ready(page);
+  await page.goto('/');
+  await page.evaluate(() => localStorage.removeItem('crh.model'));
+  await page.fill('#event', '今天遲到');
+  await page.click('#btnGenerate');
+  await expect(page.locator('body')).toContainText('舊模型已經停用');
+  expect(used).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// 更新通知：開著舊版網頁時網站換新版（用獨立的小伺服器，中途把版本號換掉）
+async function versionServer() {
+  const real = JSON.parse(readFileSync('version.json', 'utf8')).version;
+  const state = { version: real };
+  const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.webmanifest': 'application/manifest+json' };
+  const server = createServer((req, res) => {
+    const path = new URL(req.url, 'http://x').pathname.replace(/^\/$/, '/index.html');
+    try {
+      const body = readFileSync(`.${path}`);
+      const ext = extname(path);
+      res.writeHead(200, { 'Content-Type': types[ext] || 'application/octet-stream', 'Cache-Control': 'max-age=600' }); // 和 GitHub Pages 一樣會快取 10 分鐘
+      res.end(types[ext] ? body.toString('utf8').replaceAll(real, state.version) : body);
+    } catch { res.writeHead(404).end(); }
+  });
+  await new Promise((ok) => { server.listen(0, ok); });
+  return { state, real, url: `http://localhost:${server.address().port}/`, close: () => server.close() };
+}
+
+for (const vp of [{ name: '電腦', width: 1280, height: 800 }, { name: '手機', width: 375, height: 667 }]) {
+  test(`更新通知（${vp.name}）：開著舊版時換新版會跳通知，按下去換成新版、草稿還在`, async ({ page }) => {
+    const srv = await versionServer();
+    try {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await ready(page);
+      await page.goto(`${srv.url}?sw=1`);
+      await page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 10000 });
+      await page.fill('#event', '更新前寫的草稿');
+      await page.waitForTimeout(1200);
+      await expect(page.locator('#sw-update-bar')).toHaveCount(0); // 還沒有新版，不能亂跳
+      srv.state.version = '2099.01.01-1';
+      await page.evaluate(() => window.dispatchEvent(new Event('focus'))); // 老師切回這個分頁
+      await expect(page.locator('#sw-update-bar')).toContainText('有新版本');
+      await expect(page.locator('#sw-go')).toBeInViewport({ ratio: 1 });
+      await page.click('#sw-go');
+      await expect(page.locator('#appVersion')).toHaveText('v2099.01.01-1', { timeout: 10000 });
+      await expect(page.locator('#event')).toHaveValue('更新前寫的草稿');
+      await page.waitForTimeout(1500);
+      await expect(page.locator('#sw-update-bar')).toHaveCount(0); // 換好就不再跳
+    } finally { srv.close(); }
+  });
+}
